@@ -15,6 +15,7 @@ import {
 import { createTrustedLocalCliModelEgressEnforcer } from "../adapters/network/trustedLocalCliModelEgressEnforcer.js";
 import { createClaudeCodeFollowUpResponderAdapter } from "../adapters/orchestrator/claudeCodeFollowUpResponderAdapter.js";
 import { createClaudeCodeOrchestratorAdapter } from "../adapters/orchestrator/claudeCodeOrchestratorAdapter.js";
+import { buildAgentEnvironment } from "../adapters/orchestrator/agentEnvironment.js";
 import { createSqliteReviewStateStore } from "../adapters/state/sqliteReviewStateStore.js";
 import { createNodeCommandRunner, type CommandRunner } from "../adapters/workspace/commandRunner.js";
 import { createGitWorkspaceAdapter } from "../adapters/workspace/gitWorkspaceAdapter.js";
@@ -51,6 +52,14 @@ export interface RuntimeWebhookDispatcherOptions {
   readonly modelEgressEnforcer?: ModelEgressEnforcer;
   readonly baseEnv?: ConfigEnvSource;
 }
+
+export interface RuntimeAuthPreflightOptions {
+  readonly commandRunner?: CommandRunner;
+  readonly baseEnv?: ConfigEnvSource;
+  readonly codexCommand?: string;
+}
+
+const defaultCodexCommand = "codex";
 
 export function createRuntimeServer(config: Config, options: RuntimeServerOptions = {}): Server {
   return createReviewHttpServer({
@@ -190,6 +199,8 @@ export async function main(): Promise<void> {
     return;
   }
 
+  await runRuntimeAuthPreflight(loadedConfig.config);
+
   const webhookDispatcher = createRuntimeWebhookDispatcher(loadedConfig.config);
   const server = createRuntimeServer(loadedConfig.config, {
     async onRecognizedWebhook(input) {
@@ -205,6 +216,51 @@ export async function main(): Promise<void> {
       port: loadedConfig.config.server.port
     }
   });
+}
+
+export async function runRuntimeAuthPreflight(
+  config: Config,
+  options: RuntimeAuthPreflightOptions = {}
+): Promise<void> {
+  const baseEnv = options.baseEnv ?? getProcessEnvironment();
+  const commandRunner = options.commandRunner ?? createNodeCommandRunner({ baseEnv });
+  const authEnv = buildAgentEnvironment(baseEnv);
+  const codexCommand = options.codexCommand ?? defaultCodexCommand;
+
+  const claudeStatus = await commandRunner.run({
+    executable: config.orchestrator.command,
+    args: ["auth", "status"],
+    env: authEnv,
+    envMode: "replace"
+  });
+
+  if (claudeStatus.exitCode !== 0) {
+    throw new Error(
+      `Claude auth preflight failed with exit code ${claudeStatus.exitCode}: ${readAuthFailureOutput(claudeStatus)}`
+    );
+  }
+
+  const claudeAuth = parseClaudeAuthStatus(claudeStatus.stdout);
+  if (claudeAuth.loggedIn !== true) {
+    throw new Error("Claude auth preflight failed: claude is not logged in");
+  }
+
+  const codexStatus = await commandRunner.run({
+    executable: codexCommand,
+    args: ["login", "status"],
+    env: authEnv,
+    envMode: "replace"
+  });
+
+  if (codexStatus.exitCode !== 0) {
+    throw new Error(
+      `Codex auth preflight failed with exit code ${codexStatus.exitCode}: ${readAuthFailureOutput(codexStatus)}`
+    );
+  }
+
+  if (!/^logged in\b/im.test(codexStatus.stdout.trim())) {
+    throw new Error("Codex auth preflight failed: codex is not logged in");
+  }
 }
 
 function installShutdownHandlers(server: Server, cleanup: readonly (() => void | Promise<void>)[] = []): void {
@@ -257,4 +313,18 @@ function listen(server: Server, host: string, port: number): Promise<void> {
       resolve();
     });
   });
+}
+
+function parseClaudeAuthStatus(stdout: string): { readonly loggedIn?: boolean } {
+  try {
+    const parsed = JSON.parse(stdout) as { readonly loggedIn?: boolean };
+    return parsed;
+  } catch {
+    throw new Error("Claude auth preflight failed: claude auth status did not return parseable JSON");
+  }
+}
+
+function readAuthFailureOutput(result: { readonly stdout: string; readonly stderr: string }): string {
+  const combined = `${result.stderr}\n${result.stdout}`.trim();
+  return combined.length > 0 ? combined : "no stderr/stdout";
 }

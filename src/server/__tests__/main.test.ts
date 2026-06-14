@@ -18,6 +18,7 @@ import {
   closeReviewServer,
   createRuntimeServer,
   createRuntimeWebhookDispatcher,
+  runRuntimeAuthPreflight,
   type RuntimeWebhookDispatcher,
   summarizeConfigFailure
 } from "../main.js";
@@ -172,6 +173,115 @@ describe("review server runtime main", () => {
       invalidKeys: ["MODEL_EGRESS_ALLOWLIST"]
     });
     assert.doesNotMatch(JSON.stringify(summary), /secret-value|api\.openai\.com/u);
+  });
+
+  it("runs claude and codex auth preflight with the scrubbed agent environment", async () => {
+    const commands: CommandInvocation[] = [];
+
+    await runRuntimeAuthPreflight(baseConfig(), {
+      baseEnv: {
+        PATH: "/usr/bin",
+        HOME: "/tmp/reviewer",
+        USER: "reviewer",
+        LOGNAME: "reviewer",
+        LANG: "ko_KR.UTF-8",
+        LC_ALL: "ko_KR.UTF-8",
+        TMPDIR: "/tmp/session/",
+        GITHUB_TOKEN: "must-not-reach-agent"
+      },
+      commandRunner: {
+        async run(command) {
+          commands.push(command);
+
+          if (command.executable === "claude") {
+            return {
+              exitCode: 0,
+              stdout: JSON.stringify({ loggedIn: true, authMethod: "claude.ai" }),
+              stderr: ""
+            };
+          }
+
+          assert.equal(command.executable, "codex");
+          return {
+            exitCode: 0,
+            stdout: "Logged in using ChatGPT",
+            stderr: ""
+          };
+        }
+      }
+    });
+
+    assert.deepEqual(
+      commands.map((command) => ({ executable: command.executable, args: command.args })),
+      [
+        { executable: "claude", args: ["auth", "status"] },
+        { executable: "codex", args: ["login", "status"] }
+      ]
+    );
+    assert.deepEqual(commands[0]?.env, {
+      PATH: "/usr/bin",
+      HOME: "/tmp/reviewer",
+      USER: "reviewer",
+      LOGNAME: "reviewer",
+      LANG: "ko_KR.UTF-8",
+      LC_ALL: "ko_KR.UTF-8",
+      TMPDIR: "/tmp/session/"
+    });
+    assert.deepEqual(commands[1]?.env, commands[0]?.env);
+    assert.equal(commands[0]?.envMode, "replace");
+    assert.equal(commands[1]?.envMode, "replace");
+  });
+
+  it("fails fast when claude auth preflight reports logged out", async () => {
+    await assert.rejects(
+      () =>
+        runRuntimeAuthPreflight(baseConfig(), {
+          commandRunner: {
+            async run(command) {
+              if (command.executable === "claude") {
+                return {
+                  exitCode: 0,
+                  stdout: JSON.stringify({ loggedIn: false, authMethod: "none" }),
+                  stderr: ""
+                };
+              }
+
+              return {
+                exitCode: 0,
+                stdout: "Logged in using ChatGPT",
+                stderr: ""
+              };
+            }
+          }
+        }),
+      /Claude auth preflight failed: claude is not logged in/u
+    );
+  });
+
+  it("fails fast when codex auth preflight reports logged out", async () => {
+    await assert.rejects(
+      () =>
+        runRuntimeAuthPreflight(baseConfig(), {
+          commandRunner: {
+            async run(command) {
+              if (command.executable === "claude") {
+                return {
+                  exitCode: 0,
+                  stdout: JSON.stringify({ loggedIn: true, authMethod: "claude.ai" }),
+                  stderr: ""
+                };
+              }
+
+              return {
+                exitCode: 0,
+                stdout: "Not logged in",
+                stderr: ""
+              };
+            }
+          }
+        }),
+      /Codex auth preflight failed: codex is not logged in/u
+    );
   });
 
   it("closes the runtime server gracefully", async () => {

@@ -99,6 +99,12 @@ describe("createClaudeCodeOrchestratorAdapter", () => {
       baseEnv: {
         PATH: "path-value",
         HOME: "/home/reviewer",
+        USER: "reviewer",
+        LOGNAME: "reviewer",
+        LANG: "ko_KR.UTF-8",
+        LC_ALL: "ko_KR.UTF-8",
+        TMPDIR: "/tmp/session/",
+        TERM: "xterm-256color",
         GITHUB_TOKEN: "github-token",
         GITHUB_WEBHOOK_SECRET: "webhook-secret",
         REVIEW_SERVER_DATABASE_PATH: "/server/state.sqlite",
@@ -120,6 +126,12 @@ describe("createClaudeCodeOrchestratorAdapter", () => {
     assert.deepEqual(command?.env, {
       PATH: "path-value",
       HOME: "/home/reviewer",
+      USER: "reviewer",
+      LOGNAME: "reviewer",
+      LANG: "ko_KR.UTF-8",
+      LC_ALL: "ko_KR.UTF-8",
+      TMPDIR: "/tmp/session/",
+      TERM: "xterm-256color",
       MODEL_EGRESS_POLICY_ID: "policy-1"
     });
     assert.deepEqual(command?.args.slice(0, 1), ["--print"]);
