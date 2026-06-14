@@ -9,6 +9,7 @@ export const requiredConfigKeys = [
   "CLAUDE_CODE_COMMAND",
   "CLAUDE_CODE_AUTH_MODE",
   "MODEL_EGRESS_ALLOWLIST",
+  "MODEL_EGRESS_WRAPPER_COMMAND",
   "HUMAN_REVIEW_LABEL",
   "SECURITY_SENSITIVE_LABEL",
   "DO_NOT_MERGE_LABEL",
@@ -18,7 +19,7 @@ export const requiredConfigKeys = [
 
 export type ConfigKey = (typeof requiredConfigKeys)[number];
 
-export const optionalConfigKeys = ["REVIEW_REPO_ALLOWLIST"] as const;
+export const optionalConfigKeys = ["REVIEW_REPO_ALLOWLIST", "MODEL_EGRESS_WRAPPER_ARGS_JSON"] as const;
 export type OptionalConfigKey = (typeof optionalConfigKeys)[number];
 
 export type ConfigEnvSource = {
@@ -44,6 +45,10 @@ export interface Config {
   };
   readonly orchestrator: OrchestratorCliConfig;
   readonly modelEgressAllowlist: readonly string[];
+  readonly modelEgressWrapper: {
+    readonly command: string;
+    readonly args: readonly string[];
+  };
   // Optional repo scope. Empty = review ANY repo the GitHub App is installed on;
   // repo identity is taken per-event from the webhook payload, not from static config.
   readonly repoAllowlist: readonly string[];
@@ -99,12 +104,18 @@ export function loadConfigFromEnv(env: ConfigEnvSource): ConfigLoadResult {
   );
 
   const repoAllowlist = readOptionalAllowlist(env, "REVIEW_REPO_ALLOWLIST", invalidValues);
+  const modelEgressWrapperArgs = readOptionalStringArrayJson(
+    env,
+    "MODEL_EGRESS_WRAPPER_ARGS_JSON",
+    invalidValues
+  );
 
   if (
     invalidValues.length > 0 ||
     port === undefined ||
     modelEgressAllowlist === undefined ||
-    repoAllowlist === undefined
+    repoAllowlist === undefined ||
+    modelEgressWrapperArgs === undefined
   ) {
     return { ok: false, missingKeys: [], invalidValues };
   }
@@ -128,6 +139,10 @@ export function loadConfigFromEnv(env: ConfigEnvSource): ConfigLoadResult {
         authMode: requiredValue(env, "CLAUDE_CODE_AUTH_MODE")
       },
       modelEgressAllowlist,
+      modelEgressWrapper: {
+        command: requiredValue(env, "MODEL_EGRESS_WRAPPER_COMMAND"),
+        args: modelEgressWrapperArgs
+      },
       repoAllowlist,
       policy: {
         labels: {
@@ -189,6 +204,33 @@ function readOptionalAllowlist(
   }
 
   return entries;
+}
+
+function readOptionalStringArrayJson(
+  env: ConfigEnvSource,
+  key: OptionalConfigKey,
+  invalidValues: InvalidConfigValue[]
+): readonly string[] | undefined {
+  const raw = env[key];
+
+  if (raw === undefined || raw.trim().length === 0) {
+    return [];
+  }
+
+  let parsed: unknown;
+  try {
+    parsed = JSON.parse(raw);
+  } catch {
+    invalidValues.push({ key, reason: "must be a JSON string array" });
+    return undefined;
+  }
+
+  if (!Array.isArray(parsed) || parsed.some((item) => typeof item !== "string" || item.trim().length === 0)) {
+    invalidValues.push({ key, reason: "must be a JSON string array" });
+    return undefined;
+  }
+
+  return parsed;
 }
 
 function readNonEmptyCsv(

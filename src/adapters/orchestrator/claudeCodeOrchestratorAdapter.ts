@@ -14,7 +14,7 @@ import type {
 import type { PullRequestReviewContext } from "../../domain/review/pullRequestReviewContext.js";
 import { getProcessEnvironment, type ConfigEnvSource } from "../../shared/config.js";
 import type { ModelEgressGuard } from "../network/modelEgressGuard.js";
-import type { CommandRunner } from "../workspace/commandRunner.js";
+import type { CommandInvocation, CommandRunner } from "../workspace/commandRunner.js";
 import { buildAgentEnvironment, isSecretEnvironmentKey } from "./agentEnvironment.js";
 
 export {
@@ -45,14 +45,14 @@ export function createClaudeCodeOrchestratorAdapter(
       const session = await options.egressGuard.enter();
 
       try {
-        const result = await options.commandRunner.run({
+        const result = await options.commandRunner.run(applyEgressCommandWrapper(session, {
           executable: options.command,
           args: [...commandArgs, buildOrchestratorHarness(context)],
           env: buildAgentEnvironment(baseEnv, session.env),
           envMode: "replace",
           ...(options.executionCwd === undefined ? {} : { cwd: options.executionCwd }),
           ...(options.timeoutMs === undefined ? {} : { timeoutMs: options.timeoutMs })
-        });
+        }));
 
         if (result.exitCode !== 0) {
           throw new Error(
@@ -68,6 +68,21 @@ export function createClaudeCodeOrchestratorAdapter(
         await session.dispose();
       }
     }
+  };
+}
+
+function applyEgressCommandWrapper(
+  session: { readonly commandWrapper?: { readonly executable: string; readonly args: readonly string[] } },
+  command: CommandInvocation
+): CommandInvocation {
+  if (session.commandWrapper === undefined) {
+    return command;
+  }
+
+  return {
+    ...command,
+    executable: session.commandWrapper.executable,
+    args: [...session.commandWrapper.args, command.executable, ...command.args]
   };
 }
 

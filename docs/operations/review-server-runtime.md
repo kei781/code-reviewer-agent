@@ -73,7 +73,13 @@ Phase 3D exposes `createWebhookDispatcher()` for wiring recognized webhook deliv
 - `runEnsembleReview` for supported `pull_request` deliveries.
 - `respondToReviewerMention` for supported `issue_comment` reviewer mentions.
 
-The dispatcher enriches events with GitHub PR changed paths and PR metadata before calling app use cases. Model execution still requires a concrete `ModelEgressGuard`; deployments must fail closed rather than launch Claude Code without an active allowlist enforcement mechanism.
+The dispatcher enriches events with GitHub PR changed paths and PR metadata before calling app use cases. Model execution is wrapped by `MODEL_EGRESS_WRAPPER_COMMAND`; the runtime invokes:
+
+```text
+<MODEL_EGRESS_WRAPPER_COMMAND> <MODEL_EGRESS_WRAPPER_ARGS_JSON...> -- <CLAUDE_CODE_COMMAND> --print <harness>
+```
+
+The wrapper command must enforce `MODEL_EGRESS_ALLOWLIST` for the child agent process. The runtime passes the allowlist to the wrapper environment as `MODEL_EGRESS_ALLOWLIST` and also sets `MODEL_EGRESS_POLICY_MODE=command-wrapper`. If no concrete wrapper command is configured, config loading fails closed rather than launching Claude Code directly.
 
 ## pm2
 

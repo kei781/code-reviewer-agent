@@ -55,12 +55,17 @@ function createJsonOutput(result: unknown): string {
   ].join("\n");
 }
 
-function createGuard(calls: string[], env: Readonly<Record<string, string>> = {}): ModelEgressGuard {
+function createGuard(
+  calls: string[],
+  env: Readonly<Record<string, string>> = {},
+  commandWrapper?: ModelEgressSession["commandWrapper"]
+): ModelEgressGuard {
   return {
     async enter(): Promise<ModelEgressSession> {
       calls.push("enter-egress");
       return {
         env,
+        ...(commandWrapper === undefined ? {} : { commandWrapper }),
         async dispose() {
           calls.push("dispose-egress");
         }
@@ -121,6 +126,31 @@ describe("createClaudeCodeOrchestratorAdapter", () => {
     assert.match(command?.args[1] ?? "", /Orchestrator Harness/);
     assert.match(command?.args[1] ?? "", /AI_REVIEW_RESULT_JSON_START/);
     assert.match(command?.args[1] ?? "", /Local workspace path: \/tmp\/sql-agent-pr-42/u);
+  });
+
+  it("runs the agent command through the egress wrapper when the guard provides one", async () => {
+    const commands: CommandInvocation[] = [];
+    const adapter = createClaudeCodeOrchestratorAdapter({
+      command: "claude",
+      commandArgs: ["--print"],
+      commandRunner: {
+        async run(command) {
+          commands.push(command);
+          return { exitCode: 0, stdout: createJsonOutput(reviewResult), stderr: "" };
+        }
+      },
+      egressGuard: createGuard(
+        [],
+        { MODEL_EGRESS_ALLOWLIST: "api.anthropic.com,api.openai.com" },
+        { executable: "egress-wrapper", args: ["--strict", "--"] }
+      )
+    });
+
+    await adapter.runIndependentReviews(context);
+
+    assert.equal(commands[0]?.executable, "egress-wrapper");
+    assert.deepEqual(commands[0]?.args.slice(0, 4), ["--strict", "--", "claude", "--print"]);
+    assert.match(commands[0]?.args[4] ?? "", /Orchestrator Harness/u);
   });
 
   it("does not default the agent process cwd to the PR-controlled checkout", async () => {
