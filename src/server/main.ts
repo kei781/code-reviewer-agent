@@ -258,7 +258,7 @@ export async function runRuntimeAuthPreflight(
     );
   }
 
-  if (!/^logged in\b/im.test(codexStatus.stdout.trim())) {
+  if (!isCodexLoggedIn(codexStatus.stdout)) {
     throw new Error(`Codex auth preflight failed: codex is not logged in: ${readAuthFailureOutput(codexStatus)}`);
   }
 }
@@ -322,6 +322,15 @@ function parseClaudeAuthStatus(stdout: string): { readonly loggedIn?: boolean } 
   } catch {
     throw new Error("Claude auth preflight failed: claude auth status did not return parseable JSON");
   }
+}
+
+function isCodexLoggedIn(stdout: string): boolean {
+  const normalized = stdout.trim().toLowerCase();
+  if (normalized.includes("not logged in")) {
+    return false;
+  }
+
+  return normalized.includes("logged in");
 }
 
 function readAuthFailureOutput(result: { readonly stdout: string; readonly stderr: string }): string {
