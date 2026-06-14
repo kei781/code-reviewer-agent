@@ -14,7 +14,7 @@ describe("buildAgentEnvironment", () => {
         GITHUB_WEBHOOK_SECRET: "webhook-secret",
         REVIEW_SERVER_DATABASE_PATH: "/server/state.sqlite",
         CLAUDE_CODE_COMMAND: "claude",
-        MODEL_EGRESS_ALLOWLIST: "api.anthropic.com"
+        MODEL_EGRESS_ALLOWLIST: "provider-host.example"
       },
       {
         MODEL_EGRESS_POLICY_ID: "policy-1"

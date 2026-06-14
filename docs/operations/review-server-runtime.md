@@ -73,13 +73,15 @@ Phase 3D exposes `createWebhookDispatcher()` for wiring recognized webhook deliv
 - `runEnsembleReview` for supported `pull_request` deliveries.
 - `respondToReviewerMention` for supported `issue_comment` reviewer mentions.
 
-The dispatcher enriches events with GitHub PR changed paths and PR metadata before calling app use cases. Model execution is wrapped by `MODEL_EGRESS_WRAPPER_COMMAND`; the runtime invokes:
+The dispatcher enriches events with GitHub PR changed paths and PR metadata before calling app use cases. By default the runtime uses the installed, already-authenticated local CLI configured by `CLAUDE_CODE_COMMAND`; it does not require model API keys or a server-side Codex command.
+
+For hardened hosts that provide a concrete egress wrapper, set `MODEL_EGRESS_WRAPPER_COMMAND` plus `MODEL_EGRESS_ALLOWLIST`. In that mode the runtime invokes:
 
 ```text
 <MODEL_EGRESS_WRAPPER_COMMAND> <MODEL_EGRESS_WRAPPER_ARGS_JSON...> -- <CLAUDE_CODE_COMMAND> --print <harness>
 ```
 
-The wrapper command must enforce `MODEL_EGRESS_ALLOWLIST` for the child agent process. The runtime passes the allowlist to the wrapper environment as `MODEL_EGRESS_ALLOWLIST` and also sets `MODEL_EGRESS_POLICY_MODE=command-wrapper`. If no concrete wrapper command is configured, config loading fails closed rather than launching Claude Code directly.
+The wrapper command must enforce `MODEL_EGRESS_ALLOWLIST` for the child agent process. The runtime passes the allowlist to the wrapper environment as `MODEL_EGRESS_ALLOWLIST` and also sets `MODEL_EGRESS_POLICY_MODE=command-wrapper`. If no wrapper is configured, the agent process receives `MODEL_EGRESS_POLICY_MODE=trusted-local-cli` and runs through the installed CLI path.
 
 ## pm2
 

@@ -135,7 +135,7 @@ describe("createClaudeCodeFollowUpResponderAdapter", () => {
       },
       egressGuard: createGuard(
         [],
-        { MODEL_EGRESS_ALLOWLIST: "api.anthropic.com,api.openai.com" },
+        { MODEL_EGRESS_ALLOWLIST: "provider-host-1.example,provider-host-2.example" },
         { executable: "egress-wrapper", args: ["--strict", "--"] }
       )
     });
