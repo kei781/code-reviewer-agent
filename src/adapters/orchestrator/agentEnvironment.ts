@@ -4,18 +4,27 @@ const localToolEnvironmentKeys = new Set([
   "APPDATA",
   "COMSPEC",
   "HOME",
+  "LANG",
   "LOCALAPPDATA",
+  "LOGNAME",
   "PATH",
   "Path",
   "ProgramData",
+  "SECURITYSESSIONID",
   "SHELL",
+  "SSH_AUTH_SOCK",
   "SystemDrive",
   "SystemRoot",
   "TEMP",
+  "TERM",
   "TMP",
+  "TMPDIR",
   "USERPROFILE",
+  "USER",
   "XDG_CACHE_HOME",
-  "XDG_CONFIG_HOME"
+  "XDG_CONFIG_HOME",
+  "__CFBundleIdentifier",
+  "__CF_USER_TEXT_ENCODING"
 ]);
 
 const secretEnvironmentPattern = /(^|_)(KEY|PASSWORD|SECRET|TOKEN)($|_)/u;
@@ -36,7 +45,7 @@ export function buildAgentEnvironment(
       continue;
     }
 
-    if (!localToolEnvironmentKeys.has(key)) {
+    if (!shouldKeepLocalToolEnvironmentKey(key)) {
       continue;
     }
 
@@ -54,4 +63,8 @@ export function buildAgentEnvironment(
   }
 
   return env;
+}
+
+function shouldKeepLocalToolEnvironmentKey(key: string): boolean {
+  return localToolEnvironmentKeys.has(key) || key.startsWith("LC_");
 }

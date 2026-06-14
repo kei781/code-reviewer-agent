@@ -24,6 +24,13 @@ npm run serve
 
 `npm run serve` builds first, then delegates to `npm start`. `npm start` uses Node 24 `--env-file=.env` and runs `dist/server/cli.js`.
 
+Before the HTTP server binds its port, startup runs a local auth preflight for both CLIs:
+
+- `<CLAUDE_CODE_COMMAND> auth status`
+- `codex login status`
+
+If either check reports logged out or the command fails, startup fails immediately instead of accepting webhooks and later failing during `run-independent-reviews`.
+
 ## Health Check
 
 ```sh
