@@ -17,6 +17,8 @@ describe("shared runtime config", () => {
     CLAUDE_CODE_COMMAND: "claude",
     CLAUDE_CODE_AUTH_MODE: "local-oauth",
     MODEL_EGRESS_ALLOWLIST: "api.anthropic.com,api.openai.com",
+    MODEL_EGRESS_WRAPPER_COMMAND: "egress-wrapper",
+    MODEL_EGRESS_WRAPPER_ARGS_JSON: "[\"--strict\"]",
     HUMAN_REVIEW_LABEL: "needs-human-review",
     SECURITY_SENSITIVE_LABEL: "security-sensitive",
     DO_NOT_MERGE_LABEL: "do-not-merge",
@@ -88,8 +90,38 @@ describe("shared runtime config", () => {
         authMode: "local-oauth"
       });
       assert.deepEqual(result.config.modelEgressAllowlist, ["api.anthropic.com", "api.openai.com"]);
+      assert.deepEqual(result.config.modelEgressWrapper, {
+        command: "egress-wrapper",
+        args: ["--strict"]
+      });
       assert.deepEqual(result.config.policy.trustedReviewers, ["claude[bot]", "claude-code[bot]"]);
       assert.deepEqual(result.config.repoAllowlist, []);
+    }
+  });
+
+  it("defaults egress wrapper args to empty and rejects malformed wrapper args JSON", () => {
+    const defaultArgs = loadConfigFromEnv({
+      ...completeEnv,
+      MODEL_EGRESS_WRAPPER_ARGS_JSON: ""
+    });
+    assert.equal(defaultArgs.ok, true);
+    if (defaultArgs.ok) {
+      assert.deepEqual(defaultArgs.config.modelEgressWrapper.args, []);
+    }
+
+    const malformed = loadConfigFromEnv({
+      ...completeEnv,
+      MODEL_EGRESS_WRAPPER_ARGS_JSON: "not-json"
+    });
+    assert.equal(malformed.ok, false);
+    if (!malformed.ok) {
+      assert.deepEqual(malformed.missingKeys, []);
+      assert.deepEqual(malformed.invalidValues, [
+        {
+          key: "MODEL_EGRESS_WRAPPER_ARGS_JSON",
+          reason: "must be a JSON string array"
+        }
+      ]);
     }
   });
 

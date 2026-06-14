@@ -107,7 +107,6 @@ describe("review server runtime main", () => {
     });
     const fetchCalls: { readonly url: string; readonly init: RequestInit }[] = [];
     const commands: CommandInvocation[] = [];
-    const egressCalls: string[] = [];
     const dispatcher = createRuntimeWebhookDispatcher(config, {
       privateKeyPem: createPrivateKeyPem(),
       githubFetch: async (url, init) => {
@@ -115,15 +114,6 @@ describe("review server runtime main", () => {
         return githubResponse(url, init);
       },
       commandRunner: createRuntimeCommandRunner(commands),
-      modelEgressEnforcer: async (input) => {
-        egressCalls.push(input.allowlist.join(","));
-        return {
-          env: { MODEL_EGRESS_POLICY_ID: "test-policy" },
-          async dispose() {
-            egressCalls.push("dispose");
-          }
-        };
-      },
       baseEnv: {
         PATH: "/usr/bin",
         HOME: "/tmp/reviewer",
@@ -148,8 +138,15 @@ describe("review server runtime main", () => {
 
     assert.equal(result.useCase, "pull-request-review");
     assert.equal(result.result.status, "published");
-    assert.deepEqual(commands.map((command) => command.executable), ["git", "git", "git", "claude"]);
-    assert.deepEqual(egressCalls, ["api.anthropic.com,api.openai.com", "dispose"]);
+    assert.deepEqual(commands.map((command) => command.executable), ["git", "git", "git", "egress-wrapper"]);
+    const agentCommand = commands[3];
+    assert.deepEqual(agentCommand?.args.slice(0, 4), ["--strict", "--", "claude", "--print"]);
+    assert.deepEqual(agentCommand?.env, {
+      PATH: "/usr/bin",
+      HOME: "/tmp/reviewer",
+      MODEL_EGRESS_ALLOWLIST: "api.anthropic.com,api.openai.com",
+      MODEL_EGRESS_POLICY_MODE: "command-wrapper"
+    });
 
     const reviewPost = fetchCalls.find((call) => new URL(call.url).pathname.endsWith("/pulls/5/reviews"));
     assert.ok(reviewPost);
@@ -206,6 +203,10 @@ function baseConfig(overrides: Partial<Config> = {}): Config {
       authMode: "local-oauth"
     },
     modelEgressAllowlist: ["api.anthropic.com", "api.openai.com"],
+    modelEgressWrapper: {
+      command: "egress-wrapper",
+      args: ["--strict"]
+    },
     repoAllowlist: [],
     policy: {
       labels: {
@@ -257,7 +258,7 @@ function createRuntimeCommandRunner(commands: CommandInvocation[]): CommandRunne
     async run(command) {
       commands.push(command);
 
-      if (command.executable === "claude") {
+      if (command.executable === "egress-wrapper") {
         return {
           exitCode: 0,
           stdout: [

@@ -12,7 +12,7 @@ import type { MergeSignal } from "../../domain/review/reviewSignal.js";
 import { getProcessEnvironment, type ConfigEnvSource } from "../../shared/config.js";
 import { log } from "../../shared/log.js";
 import type { ModelEgressGuard } from "../network/modelEgressGuard.js";
-import type { CommandRunner } from "../workspace/commandRunner.js";
+import type { CommandInvocation, CommandRunner } from "../workspace/commandRunner.js";
 import { buildAgentEnvironment, isSecretEnvironmentKey } from "./agentEnvironment.js";
 
 export {
@@ -45,14 +45,14 @@ export function createClaudeCodeFollowUpResponderAdapter(
       let hasPrimaryError = false;
 
       try {
-        const result = await options.commandRunner.run({
+        const result = await options.commandRunner.run(applyEgressCommandWrapper(session, {
           executable: options.command,
           args: [...commandArgs, buildFollowUpResponderHarness(request)],
           env: buildAgentEnvironment(baseEnv, session.env),
           envMode: "replace",
           ...(options.executionCwd === undefined ? {} : { cwd: options.executionCwd }),
           ...(options.timeoutMs === undefined ? {} : { timeoutMs: options.timeoutMs })
-        });
+        }));
 
         if (result.exitCode !== 0) {
           throw new Error(
@@ -75,6 +75,21 @@ export function createClaudeCodeFollowUpResponderAdapter(
         });
       }
     }
+  };
+}
+
+function applyEgressCommandWrapper(
+  session: { readonly commandWrapper?: { readonly executable: string; readonly args: readonly string[] } },
+  command: CommandInvocation
+): CommandInvocation {
+  if (session.commandWrapper === undefined) {
+    return command;
+  }
+
+  return {
+    ...command,
+    executable: session.commandWrapper.executable,
+    args: [...session.commandWrapper.args, command.executable, ...command.args]
   };
 }
 

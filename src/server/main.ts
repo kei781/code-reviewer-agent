@@ -6,6 +6,7 @@ import {
 import { createGitHubPullRequestMetadataProvider } from "../adapters/github/githubPullRequestMetadataProvider.js";
 import { createGitHubRestClient, type GitHubFetch } from "../adapters/github/githubRestClient.js";
 import { createGitHubReviewPublisher } from "../adapters/github/githubReviewPublisher.js";
+import { createCommandWrapperModelEgressEnforcer } from "../adapters/network/commandWrapperModelEgressEnforcer.js";
 import { createModelEgressGuard, type ModelEgressEnforcer } from "../adapters/network/modelEgressGuard.js";
 import { createClaudeCodeFollowUpResponderAdapter } from "../adapters/orchestrator/claudeCodeFollowUpResponderAdapter.js";
 import { createClaudeCodeOrchestratorAdapter } from "../adapters/orchestrator/claudeCodeOrchestratorAdapter.js";
@@ -85,7 +86,12 @@ export function createRuntimeWebhookDispatcher(
   });
   const egressGuard = createModelEgressGuard({
     allowlist: config.modelEgressAllowlist,
-    enforce: options.modelEgressEnforcer ?? failClosedModelEgressEnforcer
+    enforce:
+      options.modelEgressEnforcer ??
+      createCommandWrapperModelEgressEnforcer({
+        wrapperCommand: config.modelEgressWrapper.command,
+        wrapperArgs: config.modelEgressWrapper.args
+      })
   });
   const orchestrator = createClaudeCodeOrchestratorAdapter({
     command: config.orchestrator.command,
@@ -232,7 +238,3 @@ function listen(server: Server, host: string, port: number): Promise<void> {
     });
   });
 }
-
-const failClosedModelEgressEnforcer: ModelEgressEnforcer = async () => {
-  throw new Error("No concrete model egress enforcer is configured for this runtime");
-};

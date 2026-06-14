@@ -1,5 +1,6 @@
 import assert from "node:assert/strict";
 import { describe, it } from "node:test";
+import { createCommandWrapperModelEgressEnforcer } from "../commandWrapperModelEgressEnforcer.js";
 import { createModelEgressGuard, type ModelEgressEnforcer } from "../modelEgressGuard.js";
 
 describe("createModelEgressGuard", () => {
@@ -53,5 +54,27 @@ describe("createModelEgressGuard", () => {
     });
     await session.dispose();
     assert.deepEqual(calls, ["enforce:api.anthropic.com,api.openai.com", "dispose"]);
+  });
+
+  it("creates wrapper-backed sessions for runtime agent commands", async () => {
+    const guard = createModelEgressGuard({
+      allowlist: ["api.anthropic.com", "api.openai.com"],
+      enforce: createCommandWrapperModelEgressEnforcer({
+        wrapperCommand: "egress-wrapper",
+        wrapperArgs: ["--strict"]
+      })
+    });
+
+    const session = await guard.enter();
+
+    assert.deepEqual(session.env, {
+      MODEL_EGRESS_ALLOWLIST: "api.anthropic.com,api.openai.com",
+      MODEL_EGRESS_POLICY_MODE: "command-wrapper"
+    });
+    assert.deepEqual(session.commandWrapper, {
+      executable: "egress-wrapper",
+      args: ["--strict", "--"]
+    });
+    await session.dispose();
   });
 });

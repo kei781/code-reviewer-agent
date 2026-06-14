@@ -4,7 +4,13 @@ export interface ModelEgressPolicyInput {
 
 export interface ModelEgressSession {
   readonly env: Readonly<Record<string, string>>;
+  readonly commandWrapper?: ModelEgressCommandWrapper;
   dispose(): Promise<void>;
+}
+
+export interface ModelEgressCommandWrapper {
+  readonly executable: string;
+  readonly args: readonly string[];
 }
 
 export type ModelEgressEnforcer = (input: ModelEgressPolicyInput) => Promise<ModelEgressSession>;

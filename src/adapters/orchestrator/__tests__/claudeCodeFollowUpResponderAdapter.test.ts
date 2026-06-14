@@ -41,12 +41,17 @@ function createJsonOutput(result: unknown): string {
   ].join("\n");
 }
 
-function createGuard(calls: string[], env: Readonly<Record<string, string>> = {}): ModelEgressGuard {
+function createGuard(
+  calls: string[],
+  env: Readonly<Record<string, string>> = {},
+  commandWrapper?: ModelEgressSession["commandWrapper"]
+): ModelEgressGuard {
   return {
     async enter(): Promise<ModelEgressSession> {
       calls.push("enter-egress");
       return {
         env,
+        ...(commandWrapper === undefined ? {} : { commandWrapper }),
         async dispose() {
           calls.push("dispose-egress");
         }
@@ -115,6 +120,31 @@ describe("createClaudeCodeFollowUpResponderAdapter", () => {
     assert.match(command?.args[1] ?? "", /Response scope must be analysis-only/u);
     assert.match(command?.args[1] ?? "", /Do not edit code, approve, merge, resolve threads, or publish GitHub comments/u);
     assert.doesNotMatch(command?.args[1] ?? "", /fixer|apply patch|merge authorization/iu);
+  });
+
+  it("runs the follow-up command through the egress wrapper when the guard provides one", async () => {
+    const commands: CommandInvocation[] = [];
+    const adapter = createClaudeCodeFollowUpResponderAdapter({
+      command: "claude",
+      commandArgs: ["--print"],
+      commandRunner: {
+        async run(command) {
+          commands.push(command);
+          return { exitCode: 0, stdout: createJsonOutput(response), stderr: "" };
+        }
+      },
+      egressGuard: createGuard(
+        [],
+        { MODEL_EGRESS_ALLOWLIST: "api.anthropic.com,api.openai.com" },
+        { executable: "egress-wrapper", args: ["--strict", "--"] }
+      )
+    });
+
+    await adapter.generateFollowUpResponse(request);
+
+    assert.equal(commands[0]?.executable, "egress-wrapper");
+    assert.deepEqual(commands[0]?.args.slice(0, 4), ["--strict", "--", "claude", "--print"]);
+    assert.match(commands[0]?.args[4] ?? "", /Follow-up Responder Harness/u);
   });
 
   it("does not run Claude Code when the egress guard fails closed", async () => {
