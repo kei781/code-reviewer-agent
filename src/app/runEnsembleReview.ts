@@ -183,7 +183,7 @@ export async function runEnsembleReview(
     changedPaths: event.changedPaths
   });
 
-  if (!policyDecision.allowed) {
+  if (policyDecision.allowed === false) {
     return publishSkip(event, ports, policyDecision.reason);
   }
 

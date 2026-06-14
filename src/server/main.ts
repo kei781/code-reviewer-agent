@@ -1,7 +1,29 @@
+import { readFileSync } from "node:fs";
 import type { Server } from "node:http";
-import { loadConfig, type Config, type ConfigLoadResult, type ConfigKey, type OptionalConfigKey } from "../shared/config.js";
+import {
+  createGitHubAppInstallationTokenProvider
+} from "../adapters/github/githubAppInstallationToken.js";
+import { createGitHubPullRequestMetadataProvider } from "../adapters/github/githubPullRequestMetadataProvider.js";
+import { createGitHubRestClient, type GitHubFetch } from "../adapters/github/githubRestClient.js";
+import { createGitHubReviewPublisher } from "../adapters/github/githubReviewPublisher.js";
+import { createModelEgressGuard, type ModelEgressEnforcer } from "../adapters/network/modelEgressGuard.js";
+import { createClaudeCodeFollowUpResponderAdapter } from "../adapters/orchestrator/claudeCodeFollowUpResponderAdapter.js";
+import { createClaudeCodeOrchestratorAdapter } from "../adapters/orchestrator/claudeCodeOrchestratorAdapter.js";
+import { createSqliteReviewStateStore } from "../adapters/state/sqliteReviewStateStore.js";
+import { createNodeCommandRunner, type CommandRunner } from "../adapters/workspace/commandRunner.js";
+import { createGitWorkspaceAdapter } from "../adapters/workspace/gitWorkspaceAdapter.js";
+import {
+  getProcessEnvironment,
+  loadConfig,
+  type Config,
+  type ConfigEnvSource,
+  type ConfigLoadResult,
+  type ConfigKey,
+  type OptionalConfigKey
+} from "../shared/config.js";
 import { log } from "../shared/log.js";
 import { createReviewHttpServer, type ReviewHttpServerOptions } from "./httpServer.js";
+import { createWebhookDispatcher, type WebhookDispatcher, type WebhookDispatchResult } from "./webhookDispatcher.js";
 
 export interface ConfigFailureSummary {
   readonly missingKeys: readonly ConfigKey[];
@@ -12,12 +34,94 @@ export interface RuntimeServerOptions {
   readonly onRecognizedWebhook?: ReviewHttpServerOptions["onRecognizedWebhook"];
 }
 
+export interface RuntimeWebhookDispatcher extends WebhookDispatcher {
+  close(): void;
+}
+
+export interface RuntimeWebhookDispatcherOptions {
+  readonly privateKeyPem?: string;
+  readonly githubFetch?: GitHubFetch;
+  readonly commandRunner?: CommandRunner;
+  readonly modelEgressEnforcer?: ModelEgressEnforcer;
+  readonly baseEnv?: ConfigEnvSource;
+}
+
 export function createRuntimeServer(config: Config, options: RuntimeServerOptions = {}): Server {
   return createReviewHttpServer({
     webhookSecret: config.github.webhookSecret,
     repoAllowlist: config.repoAllowlist,
     ...(options.onRecognizedWebhook === undefined ? {} : { onRecognizedWebhook: options.onRecognizedWebhook })
   });
+}
+
+export function createRuntimeWebhookDispatcher(
+  config: Config,
+  options: RuntimeWebhookDispatcherOptions = {}
+): RuntimeWebhookDispatcher {
+  const baseEnv = options.baseEnv ?? getProcessEnvironment();
+  const commandRunner = options.commandRunner ?? createNodeCommandRunner({ baseEnv });
+  const githubClient = createGitHubRestClient(
+    options.githubFetch === undefined ? {} : { fetch: options.githubFetch }
+  );
+  const tokenProvider = createGitHubAppInstallationTokenProvider({
+    appId: config.github.appId,
+    privateKeyPem: options.privateKeyPem ?? readFileSync(config.github.privateKeyPath, "utf8"),
+    client: githubClient
+  });
+  const metadataProvider = createGitHubPullRequestMetadataProvider({
+    tokenProvider,
+    client: githubClient
+  });
+  const publisher = createGitHubReviewPublisher({
+    tokenProvider,
+    client: githubClient
+  });
+  const stateStore = createSqliteReviewStateStore({
+    databasePath: config.server.databasePath
+  });
+  const workspace = createGitWorkspaceAdapter({
+    workspaceRoot: config.server.workspaceRoot,
+    commandRunner
+  });
+  const egressGuard = createModelEgressGuard({
+    allowlist: config.modelEgressAllowlist,
+    enforce: options.modelEgressEnforcer ?? failClosedModelEgressEnforcer
+  });
+  const orchestrator = createClaudeCodeOrchestratorAdapter({
+    command: config.orchestrator.command,
+    commandRunner,
+    egressGuard,
+    baseEnv
+  });
+  const responder = createClaudeCodeFollowUpResponderAdapter({
+    command: config.orchestrator.command,
+    commandRunner,
+    egressGuard,
+    baseEnv
+  });
+  const dispatcher = createWebhookDispatcher({
+    metadataProvider,
+    reviewPorts: {
+      stateStore,
+      workspace,
+      orchestrator,
+      publisher
+    },
+    reviewerMentionPorts: {
+      stateStore,
+      responder,
+      publisher
+    }
+  });
+
+  return Object.assign(
+    async (input: Parameters<WebhookDispatcher>[0]): Promise<WebhookDispatchResult> => dispatcher(input),
+    {
+      close() {
+        stateStore.close();
+      }
+    }
+  );
 }
 
 export function summarizeConfigFailure(result: Extract<ConfigLoadResult, { readonly ok: false }>): ConfigFailureSummary {
@@ -47,7 +151,7 @@ export function closeReviewServer(server: Server): Promise<void> {
 export async function main(): Promise<void> {
   const loadedConfig = loadConfig();
 
-  if (!loadedConfig.ok) {
+  if (loadedConfig.ok === false) {
     const summary = summarizeConfigFailure(loadedConfig);
     log("review server config failed", {
       level: "error",
@@ -60,8 +164,13 @@ export async function main(): Promise<void> {
     return;
   }
 
-  const server = createRuntimeServer(loadedConfig.config);
-  installShutdownHandlers(server);
+  const webhookDispatcher = createRuntimeWebhookDispatcher(loadedConfig.config);
+  const server = createRuntimeServer(loadedConfig.config, {
+    async onRecognizedWebhook(input) {
+      await webhookDispatcher(input);
+    }
+  });
+  installShutdownHandlers(server, [() => webhookDispatcher.close()]);
   await listen(server, loadedConfig.config.server.host, loadedConfig.config.server.port);
   log("review server started", {
     level: "info",
@@ -72,24 +181,46 @@ export async function main(): Promise<void> {
   });
 }
 
-function installShutdownHandlers(server: Server): void {
+function installShutdownHandlers(server: Server, cleanup: readonly (() => void | Promise<void>)[] = []): void {
   const shutdown = (signal: NodeJS.Signals): void => {
-    void closeReviewServer(server).then(
-      () => {
-        log("review server stopped", { level: "info", metadata: { signal } });
-      },
-      (error: unknown) => {
+    void (async () => {
+      try {
+        await closeReviewServer(server);
+      } catch (error: unknown) {
         log("review server shutdown failed", {
           level: "error",
           metadata: { signal, message: error instanceof Error ? error.message : "unknown error" }
         });
         process.exitCode = 1;
+        return;
       }
-    );
+
+      await runShutdownCleanup(cleanup, signal);
+      log("review server stopped", { level: "info", metadata: { signal } });
+    })();
   };
 
   process.once("SIGINT", shutdown);
   process.once("SIGTERM", shutdown);
+}
+
+async function runShutdownCleanup(
+  cleanup: readonly (() => void | Promise<void>)[],
+  signal: NodeJS.Signals
+): Promise<void> {
+  const results = await Promise.allSettled(cleanup.map((cleanupTask) => Promise.resolve().then(cleanupTask)));
+
+  for (const result of results) {
+    if (result.status === "rejected") {
+      log("review server cleanup failed", {
+        level: "error",
+        metadata: {
+          signal,
+          message: result.reason instanceof Error ? result.reason.message : "unknown error"
+        }
+      });
+    }
+  }
 }
 
 function listen(server: Server, host: string, port: number): Promise<void> {
@@ -101,3 +232,7 @@ function listen(server: Server, host: string, port: number): Promise<void> {
     });
   });
 }
+
+const failClosedModelEgressEnforcer: ModelEgressEnforcer = async () => {
+  throw new Error("No concrete model egress enforcer is configured for this runtime");
+};

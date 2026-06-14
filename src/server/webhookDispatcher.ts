@@ -91,7 +91,7 @@ async function dispatchPullRequest(
     changedPaths
   });
 
-  if (!mapping.ok) {
+  if (mapping.ok === false) {
     return { status: "skipped", eventName: "pull_request", reason: mapping.reason };
   }
 
@@ -122,10 +122,18 @@ async function dispatchReviewerMention(
       payload: input.payload
     });
 
+    if (mapping.ok === false) {
+      return {
+        status: "skipped",
+        eventName: "issue_comment",
+        reason: mapping.reason
+      };
+    }
+
     return {
       status: "skipped",
       eventName: "issue_comment",
-      reason: mapping.ok ? "invalid-payload" : mapping.reason
+      reason: "invalid-payload"
     };
   }
 
@@ -145,7 +153,7 @@ async function dispatchReviewerMention(
     pullRequestMetadata
   });
 
-  if (!mapping.ok) {
+  if (mapping.ok === false) {
     return { status: "skipped", eventName: "issue_comment", reason: mapping.reason };
   }
 
