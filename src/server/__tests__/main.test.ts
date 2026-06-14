@@ -142,9 +142,12 @@ describe("review server runtime main", () => {
       payload: pullRequestPayload({ headSha })
     });
 
-    assert.equal(result.status, "dispatched");
-    assert.equal(result.status === "dispatched" ? result.useCase : undefined, "pull-request-review");
-    assert.equal(result.status === "dispatched" ? result.result.status : undefined, "published");
+    if (result.status !== "dispatched") {
+      assert.fail(`Expected dispatched result, received ${result.status}`);
+    }
+
+    assert.equal(result.useCase, "pull-request-review");
+    assert.equal(result.result.status, "published");
     assert.deepEqual(commands.map((command) => command.executable), ["git", "git", "git", "claude"]);
     assert.deepEqual(egressCalls, ["api.anthropic.com,api.openai.com", "dispose"]);
 
@@ -284,7 +287,10 @@ function githubResponse(url: string, init: RequestInit): Response {
   }
 
   if (route === "POST /app/installations/123456/access_tokens") {
-    return jsonResponse({ token: "installation-token", expires_at: "2026-06-14T12:00:00.000Z" });
+    return jsonResponse({
+      token: "installation-token",
+      expires_at: new Date(Date.now() + 60 * 60 * 1000).toISOString()
+    });
   }
 
   if (route === "GET /repos/kei781/agent-common-repo/pulls/5/files?per_page=100&page=1") {

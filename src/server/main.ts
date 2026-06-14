@@ -183,26 +183,44 @@ export async function main(): Promise<void> {
 
 function installShutdownHandlers(server: Server, cleanup: readonly (() => void | Promise<void>)[] = []): void {
   const shutdown = (signal: NodeJS.Signals): void => {
-    void closeReviewServer(server).then(
-      async () => {
-        await Promise.all(cleanup.map((cleanupTask) => cleanupTask()));
-      }
-    ).then(
-      () => {
-        log("review server stopped", { level: "info", metadata: { signal } });
-      },
-      (error: unknown) => {
+    void (async () => {
+      try {
+        await closeReviewServer(server);
+      } catch (error: unknown) {
         log("review server shutdown failed", {
           level: "error",
           metadata: { signal, message: error instanceof Error ? error.message : "unknown error" }
         });
         process.exitCode = 1;
+        return;
       }
-    );
+
+      await runShutdownCleanup(cleanup, signal);
+      log("review server stopped", { level: "info", metadata: { signal } });
+    })();
   };
 
   process.once("SIGINT", shutdown);
   process.once("SIGTERM", shutdown);
+}
+
+async function runShutdownCleanup(
+  cleanup: readonly (() => void | Promise<void>)[],
+  signal: NodeJS.Signals
+): Promise<void> {
+  const results = await Promise.allSettled(cleanup.map((cleanupTask) => Promise.resolve().then(cleanupTask)));
+
+  for (const result of results) {
+    if (result.status === "rejected") {
+      log("review server cleanup failed", {
+        level: "error",
+        metadata: {
+          signal,
+          message: result.reason instanceof Error ? result.reason.message : "unknown error"
+        }
+      });
+    }
+  }
 }
 
 function listen(server: Server, host: string, port: number): Promise<void> {
