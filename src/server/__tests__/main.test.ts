@@ -204,8 +204,8 @@ describe("review server runtime main", () => {
           assert.equal(command.executable, "codex");
           return {
             exitCode: 0,
-            stdout: "Logged in using ChatGPT",
-            stderr: ""
+            stdout: "",
+            stderr: "Logged in using ChatGPT"
           };
         }
       }
@@ -248,8 +248,8 @@ describe("review server runtime main", () => {
 
               return {
                 exitCode: 0,
-                stdout: "Logged in using ChatGPT",
-                stderr: ""
+                stdout: "",
+                stderr: "Logged in using ChatGPT"
               };
             }
           }
@@ -282,6 +282,28 @@ describe("review server runtime main", () => {
         }),
       /Codex auth preflight failed: codex is not logged in: credential store unavailable\nNot logged in/u
     );
+  });
+
+  it("accepts codex auth success when the CLI prints login state to stderr", async () => {
+    await runRuntimeAuthPreflight(baseConfig(), {
+      commandRunner: {
+        async run(command) {
+          if (command.executable === "claude") {
+            return {
+              exitCode: 0,
+              stdout: JSON.stringify({ loggedIn: true, authMethod: "claude.ai" }),
+              stderr: ""
+            };
+          }
+
+          return {
+            exitCode: 0,
+            stdout: "",
+            stderr: "WARNING: proceeding, even though we could not update PATH: Operation not permitted (os error 1)\nLogged in using ChatGPT\n"
+          };
+        }
+      }
+    });
   });
 
   it("surfaces codex auth status output when the command exits non-zero", async () => {

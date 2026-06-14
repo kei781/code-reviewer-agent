@@ -258,7 +258,7 @@ export async function runRuntimeAuthPreflight(
     );
   }
 
-  if (!isCodexLoggedIn(codexStatus.stdout)) {
+  if (!isCodexLoggedIn(readAuthFailureOutput(codexStatus))) {
     throw new Error(`Codex auth preflight failed: codex is not logged in: ${readAuthFailureOutput(codexStatus)}`);
   }
 }
