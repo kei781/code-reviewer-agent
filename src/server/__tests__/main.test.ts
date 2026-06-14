@@ -239,12 +239,12 @@ describe("review server runtime main", () => {
           commandRunner: {
             async run(command) {
               if (command.executable === "claude") {
-                return {
-                  exitCode: 0,
-                  stdout: JSON.stringify({ loggedIn: false, authMethod: "none" }),
-                  stderr: ""
-                };
-              }
+              return {
+                exitCode: 0,
+                stdout: JSON.stringify({ loggedIn: false, authMethod: "none", email: "reviewer@example.com" }),
+                stderr: ""
+              };
+            }
 
               return {
                 exitCode: 0,
@@ -254,7 +254,7 @@ describe("review server runtime main", () => {
             }
           }
         }),
-      /Claude auth preflight failed: claude is not logged in/u
+      /Claude auth preflight failed: claude is not logged in: \{"loggedIn":false,"authMethod":"none","email":"reviewer@example\.com"\}/u
     );
   });
 
@@ -275,12 +275,38 @@ describe("review server runtime main", () => {
               return {
                 exitCode: 0,
                 stdout: "Not logged in",
+                stderr: "credential store unavailable",
+              };
+            }
+          }
+        }),
+      /Codex auth preflight failed: codex is not logged in: credential store unavailable\nNot logged in/u
+    );
+  });
+
+  it("surfaces codex auth status output when the command exits non-zero", async () => {
+    await assert.rejects(
+      () =>
+        runRuntimeAuthPreflight(baseConfig(), {
+          commandRunner: {
+            async run(command) {
+              if (command.executable === "claude") {
+                return {
+                  exitCode: 0,
+                  stdout: JSON.stringify({ loggedIn: true, authMethod: "claude.ai" }),
+                  stderr: ""
+                };
+              }
+
+              return {
+                exitCode: 1,
+                stdout: "Not logged in",
                 stderr: ""
               };
             }
           }
         }),
-      /Codex auth preflight failed: codex is not logged in/u
+      /Codex auth preflight failed with exit code 1: Not logged in/u
     );
   });
 

@@ -242,7 +242,7 @@ export async function runRuntimeAuthPreflight(
 
   const claudeAuth = parseClaudeAuthStatus(claudeStatus.stdout);
   if (claudeAuth.loggedIn !== true) {
-    throw new Error("Claude auth preflight failed: claude is not logged in");
+    throw new Error(`Claude auth preflight failed: claude is not logged in: ${readAuthFailureOutput(claudeStatus)}`);
   }
 
   const codexStatus = await commandRunner.run({
@@ -259,7 +259,7 @@ export async function runRuntimeAuthPreflight(
   }
 
   if (!/^logged in\b/im.test(codexStatus.stdout.trim())) {
-    throw new Error("Codex auth preflight failed: codex is not logged in");
+    throw new Error(`Codex auth preflight failed: codex is not logged in: ${readAuthFailureOutput(codexStatus)}`);
   }
 }
 
