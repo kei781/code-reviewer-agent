@@ -285,9 +285,13 @@ describe("review server runtime main", () => {
   });
 
   it("accepts codex auth success when the CLI prints login state to stderr", async () => {
+    const commands: CommandInvocation[] = [];
+
     await runRuntimeAuthPreflight(baseConfig(), {
       commandRunner: {
         async run(command) {
+          commands.push(command);
+
           if (command.executable === "claude") {
             return {
               exitCode: 0,
@@ -304,6 +308,40 @@ describe("review server runtime main", () => {
         }
       }
     });
+
+    assert.deepEqual(
+      commands.map((command) => ({ executable: command.executable, args: command.args })),
+      [
+        { executable: "claude", args: ["auth", "status"] },
+        { executable: "codex", args: ["login", "status"] }
+      ]
+    );
+  });
+
+  it("does not treat unrelated stderr text containing logged-in phrases as a success signal", async () => {
+    await assert.rejects(
+      () =>
+        runRuntimeAuthPreflight(baseConfig(), {
+          commandRunner: {
+            async run(command) {
+              if (command.executable === "claude") {
+                return {
+                  exitCode: 0,
+                  stdout: JSON.stringify({ loggedIn: true, authMethod: "claude.ai" }),
+                  stderr: ""
+                };
+              }
+
+              return {
+                exitCode: 0,
+                stdout: "",
+                stderr: "audit: user was logged in 2 hours ago"
+              };
+            }
+          }
+        }),
+      /Codex auth preflight failed: codex is not logged in: audit: user was logged in 2 hours ago/u
+    );
   });
 
   it("surfaces codex auth status output when the command exits non-zero", async () => {
