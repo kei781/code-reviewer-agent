@@ -16,9 +16,6 @@ describe("shared runtime config", () => {
     GITHUB_WEBHOOK_SECRET: "replace-with-random-webhook-secret",
     CLAUDE_CODE_COMMAND: "claude",
     CLAUDE_CODE_AUTH_MODE: "local-oauth",
-    MODEL_EGRESS_ALLOWLIST: "api.anthropic.com,api.openai.com",
-    MODEL_EGRESS_WRAPPER_COMMAND: "egress-wrapper",
-    MODEL_EGRESS_WRAPPER_ARGS_JSON: "[\"--strict\"]",
     HUMAN_REVIEW_LABEL: "needs-human-review",
     SECURITY_SENSITIVE_LABEL: "security-sensitive",
     DO_NOT_MERGE_LABEL: "do-not-merge",
@@ -47,6 +44,7 @@ describe("shared runtime config", () => {
     assert.equal(isGitIgnored(".env.local"), true);
     assert.equal(isGitIgnored(".env.example"), false);
     assert.doesNotMatch(example, /API_KEY/u);
+    assert.doesNotMatch(example, /api\.anthropic\.com|api\.openai\.com/u);
     assert.doesNotMatch(example, /CODEX_COMMAND|CODEX_AUTH_MODE/u);
     assert.match(example, /Local OAuth-authenticated Claude Code orchestrator/u);
     assert.doesNotMatch(example, /ghp_[A-Za-z0-9_]+/u);
@@ -89,28 +87,52 @@ describe("shared runtime config", () => {
         command: "claude",
         authMode: "local-oauth"
       });
-      assert.deepEqual(result.config.modelEgressAllowlist, ["api.anthropic.com", "api.openai.com"]);
-      assert.deepEqual(result.config.modelEgressWrapper, {
-        command: "egress-wrapper",
-        args: ["--strict"]
-      });
+      assert.deepEqual(result.config.modelEgress, { mode: "trusted-local-cli" });
       assert.deepEqual(result.config.policy.trustedReviewers, ["claude[bot]", "claude-code[bot]"]);
       assert.deepEqual(result.config.repoAllowlist, []);
+    }
+  });
+
+  it("loads optional command-wrapper egress config when the operator supplies a wrapper", () => {
+    const result = loadConfigFromEnv({
+      ...completeEnv,
+      MODEL_EGRESS_ALLOWLIST: "provider-host-1.example,provider-host-2.example",
+      MODEL_EGRESS_WRAPPER_COMMAND: "egress-wrapper",
+      MODEL_EGRESS_WRAPPER_ARGS_JSON: "[\"--strict\"]"
+    });
+
+    assert.equal(result.ok, true);
+    if (result.ok) {
+      assert.deepEqual(result.config.modelEgress, {
+        mode: "command-wrapper",
+        allowlist: ["provider-host-1.example", "provider-host-2.example"],
+        wrapper: {
+          command: "egress-wrapper",
+          args: ["--strict"]
+        }
+      });
     }
   });
 
   it("defaults egress wrapper args to empty and rejects malformed wrapper args JSON", () => {
     const defaultArgs = loadConfigFromEnv({
       ...completeEnv,
+      MODEL_EGRESS_ALLOWLIST: "provider-host.example",
+      MODEL_EGRESS_WRAPPER_COMMAND: "egress-wrapper",
       MODEL_EGRESS_WRAPPER_ARGS_JSON: ""
     });
     assert.equal(defaultArgs.ok, true);
-    if (defaultArgs.ok) {
-      assert.deepEqual(defaultArgs.config.modelEgressWrapper.args, []);
+    if (defaultArgs.ok && defaultArgs.config.modelEgress.mode === "command-wrapper") {
+      assert.deepEqual(defaultArgs.config.modelEgress.wrapper, {
+        command: "egress-wrapper",
+        args: []
+      });
     }
 
     const malformed = loadConfigFromEnv({
       ...completeEnv,
+      MODEL_EGRESS_ALLOWLIST: "provider-host.example",
+      MODEL_EGRESS_WRAPPER_COMMAND: "egress-wrapper",
       MODEL_EGRESS_WRAPPER_ARGS_JSON: "not-json"
     });
     assert.equal(malformed.ok, false);
@@ -120,6 +142,36 @@ describe("shared runtime config", () => {
         {
           key: "MODEL_EGRESS_WRAPPER_ARGS_JSON",
           reason: "must be a JSON string array"
+        }
+      ]);
+    }
+  });
+
+  it("rejects partial egress wrapper config instead of implying API configuration", () => {
+    const allowlistOnly = loadConfigFromEnv({
+      ...completeEnv,
+      MODEL_EGRESS_ALLOWLIST: "provider-host.example"
+    });
+    assert.equal(allowlistOnly.ok, false);
+    if (!allowlistOnly.ok) {
+      assert.deepEqual(allowlistOnly.invalidValues, [
+        {
+          key: "MODEL_EGRESS_WRAPPER_COMMAND",
+          reason: "is required when MODEL_EGRESS_ALLOWLIST is set"
+        }
+      ]);
+    }
+
+    const wrapperOnly = loadConfigFromEnv({
+      ...completeEnv,
+      MODEL_EGRESS_WRAPPER_COMMAND: "egress-wrapper"
+    });
+    assert.equal(wrapperOnly.ok, false);
+    if (!wrapperOnly.ok) {
+      assert.deepEqual(wrapperOnly.invalidValues, [
+        {
+          key: "MODEL_EGRESS_ALLOWLIST",
+          reason: "is required when MODEL_EGRESS_WRAPPER_COMMAND is set"
         }
       ]);
     }
@@ -169,6 +221,7 @@ describe("shared runtime config", () => {
   it("rejects an egress allowlist that contains no hosts", () => {
     const result = loadConfigFromEnv({
       ...completeEnv,
+      MODEL_EGRESS_WRAPPER_COMMAND: "egress-wrapper",
       MODEL_EGRESS_ALLOWLIST: ",,"
     });
 
@@ -179,7 +232,7 @@ describe("shared runtime config", () => {
       assert.deepEqual(result.invalidValues, [
         {
           key: "MODEL_EGRESS_ALLOWLIST",
-          reason: "must list at least one allowed egress host"
+          reason: "must list at least one allowed egress host when wrapper mode is enabled"
         }
       ]);
     }

@@ -22,14 +22,16 @@ export interface ModelEgressGuard {
 export interface ModelEgressGuardOptions {
   readonly allowlist: readonly string[];
   readonly enforce: ModelEgressEnforcer;
+  readonly requireAllowlist?: boolean;
 }
 
 export function createModelEgressGuard(options: ModelEgressGuardOptions): ModelEgressGuard {
   const allowlist = normalizeAllowlist(options.allowlist);
+  const requireAllowlist = options.requireAllowlist ?? true;
 
   return {
     async enter() {
-      if (allowlist.length === 0) {
+      if (requireAllowlist && allowlist.length === 0) {
         throw new Error("MODEL_EGRESS_ALLOWLIST must contain at least one host");
       }
 

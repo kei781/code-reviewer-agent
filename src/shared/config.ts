@@ -8,8 +8,6 @@ export const requiredConfigKeys = [
   "GITHUB_WEBHOOK_SECRET",
   "CLAUDE_CODE_COMMAND",
   "CLAUDE_CODE_AUTH_MODE",
-  "MODEL_EGRESS_ALLOWLIST",
-  "MODEL_EGRESS_WRAPPER_COMMAND",
   "HUMAN_REVIEW_LABEL",
   "SECURITY_SENSITIVE_LABEL",
   "DO_NOT_MERGE_LABEL",
@@ -19,7 +17,12 @@ export const requiredConfigKeys = [
 
 export type ConfigKey = (typeof requiredConfigKeys)[number];
 
-export const optionalConfigKeys = ["REVIEW_REPO_ALLOWLIST", "MODEL_EGRESS_WRAPPER_ARGS_JSON"] as const;
+export const optionalConfigKeys = [
+  "REVIEW_REPO_ALLOWLIST",
+  "MODEL_EGRESS_ALLOWLIST",
+  "MODEL_EGRESS_WRAPPER_COMMAND",
+  "MODEL_EGRESS_WRAPPER_ARGS_JSON"
+] as const;
 export type OptionalConfigKey = (typeof optionalConfigKeys)[number];
 
 export type ConfigEnvSource = {
@@ -30,6 +33,19 @@ export interface OrchestratorCliConfig {
   readonly command: string;
   readonly authMode: string;
 }
+
+export type ModelEgressConfig =
+  | {
+      readonly mode: "trusted-local-cli";
+    }
+  | {
+      readonly mode: "command-wrapper";
+      readonly allowlist: readonly string[];
+      readonly wrapper: {
+        readonly command: string;
+        readonly args: readonly string[];
+      };
+    };
 
 export interface Config {
   readonly server: {
@@ -44,11 +60,7 @@ export interface Config {
     readonly webhookSecret: string;
   };
   readonly orchestrator: OrchestratorCliConfig;
-  readonly modelEgressAllowlist: readonly string[];
-  readonly modelEgressWrapper: {
-    readonly command: string;
-    readonly args: readonly string[];
-  };
+  readonly modelEgress: ModelEgressConfig;
   // Optional repo scope. Empty = review ANY repo the GitHub App is installed on;
   // repo identity is taken per-event from the webhook payload, not from static config.
   readonly repoAllowlist: readonly string[];
@@ -96,26 +108,14 @@ export function loadConfigFromEnv(env: ConfigEnvSource): ConfigLoadResult {
 
   const invalidValues: InvalidConfigValue[] = [];
   const port = readPositiveInteger(env, "REVIEW_SERVER_PORT", invalidValues);
-  const modelEgressAllowlist = readNonEmptyCsv(
-    env,
-    "MODEL_EGRESS_ALLOWLIST",
-    invalidValues,
-    "must list at least one allowed egress host"
-  );
-
   const repoAllowlist = readOptionalAllowlist(env, "REVIEW_REPO_ALLOWLIST", invalidValues);
-  const modelEgressWrapperArgs = readOptionalStringArrayJson(
-    env,
-    "MODEL_EGRESS_WRAPPER_ARGS_JSON",
-    invalidValues
-  );
+  const modelEgress = readModelEgressConfig(env, invalidValues);
 
   if (
     invalidValues.length > 0 ||
     port === undefined ||
-    modelEgressAllowlist === undefined ||
     repoAllowlist === undefined ||
-    modelEgressWrapperArgs === undefined
+    modelEgress === undefined
   ) {
     return { ok: false, missingKeys: [], invalidValues };
   }
@@ -138,11 +138,7 @@ export function loadConfigFromEnv(env: ConfigEnvSource): ConfigLoadResult {
         command: requiredValue(env, "CLAUDE_CODE_COMMAND"),
         authMode: requiredValue(env, "CLAUDE_CODE_AUTH_MODE")
       },
-      modelEgressAllowlist,
-      modelEgressWrapper: {
-        command: requiredValue(env, "MODEL_EGRESS_WRAPPER_COMMAND"),
-        args: modelEgressWrapperArgs
-      },
+      modelEgress,
       repoAllowlist,
       policy: {
         labels: {
@@ -157,7 +153,7 @@ export function loadConfigFromEnv(env: ConfigEnvSource): ConfigLoadResult {
   };
 }
 
-function readEnvValue(env: ConfigEnvSource, key: ConfigKey): string | undefined {
+function readEnvValue(env: ConfigEnvSource, key: ConfigKey | OptionalConfigKey): string | undefined {
   const value = env[key]?.trim();
   return value === "" ? undefined : value;
 }
@@ -173,10 +169,65 @@ function requiredValue(env: ConfigEnvSource, key: ConfigKey): string {
 }
 
 function readCsv(env: ConfigEnvSource, key: ConfigKey): readonly string[] {
-  return requiredValue(env, key)
+  return readCsvValue(requiredValue(env, key));
+}
+
+function readCsvValue(value: string): readonly string[] {
+  return value
     .split(",")
     .map((entry) => entry.trim())
     .filter((entry) => entry.length > 0);
+}
+
+function readModelEgressConfig(
+  env: ConfigEnvSource,
+  invalidValues: InvalidConfigValue[]
+): ModelEgressConfig | undefined {
+  const wrapperCommand = readEnvValue(env, "MODEL_EGRESS_WRAPPER_COMMAND");
+  const allowlistRaw = readEnvValue(env, "MODEL_EGRESS_ALLOWLIST");
+  const wrapperArgs = readOptionalStringArrayJson(env, "MODEL_EGRESS_WRAPPER_ARGS_JSON", invalidValues);
+
+  if (wrapperArgs === undefined) {
+    return undefined;
+  }
+
+  if (wrapperCommand === undefined && allowlistRaw === undefined) {
+    return { mode: "trusted-local-cli" };
+  }
+
+  if (wrapperCommand === undefined) {
+    invalidValues.push({
+      key: "MODEL_EGRESS_WRAPPER_COMMAND",
+      reason: "is required when MODEL_EGRESS_ALLOWLIST is set"
+    });
+    return undefined;
+  }
+
+  if (allowlistRaw === undefined) {
+    invalidValues.push({
+      key: "MODEL_EGRESS_ALLOWLIST",
+      reason: "is required when MODEL_EGRESS_WRAPPER_COMMAND is set"
+    });
+    return undefined;
+  }
+
+  const allowlist = readCsvValue(allowlistRaw);
+  if (allowlist.length === 0) {
+    invalidValues.push({
+      key: "MODEL_EGRESS_ALLOWLIST",
+      reason: "must list at least one allowed egress host when wrapper mode is enabled"
+    });
+    return undefined;
+  }
+
+  return {
+    mode: "command-wrapper",
+    allowlist,
+    wrapper: {
+      command: wrapperCommand,
+      args: wrapperArgs
+    }
+  };
 }
 
 function readOptionalAllowlist(
@@ -231,22 +282,6 @@ function readOptionalStringArrayJson(
   }
 
   return parsed;
-}
-
-function readNonEmptyCsv(
-  env: ConfigEnvSource,
-  key: ConfigKey,
-  invalidValues: InvalidConfigValue[],
-  reason: string
-): readonly string[] | undefined {
-  const values = readCsv(env, key);
-
-  if (values.length === 0) {
-    invalidValues.push({ key, reason });
-    return undefined;
-  }
-
-  return values;
 }
 
 function readPositiveInteger(

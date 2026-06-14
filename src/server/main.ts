@@ -7,7 +7,12 @@ import { createGitHubPullRequestMetadataProvider } from "../adapters/github/gith
 import { createGitHubRestClient, type GitHubFetch } from "../adapters/github/githubRestClient.js";
 import { createGitHubReviewPublisher } from "../adapters/github/githubReviewPublisher.js";
 import { createCommandWrapperModelEgressEnforcer } from "../adapters/network/commandWrapperModelEgressEnforcer.js";
-import { createModelEgressGuard, type ModelEgressEnforcer } from "../adapters/network/modelEgressGuard.js";
+import {
+  createModelEgressGuard,
+  type ModelEgressEnforcer,
+  type ModelEgressGuard
+} from "../adapters/network/modelEgressGuard.js";
+import { createTrustedLocalCliModelEgressEnforcer } from "../adapters/network/trustedLocalCliModelEgressEnforcer.js";
 import { createClaudeCodeFollowUpResponderAdapter } from "../adapters/orchestrator/claudeCodeFollowUpResponderAdapter.js";
 import { createClaudeCodeOrchestratorAdapter } from "../adapters/orchestrator/claudeCodeOrchestratorAdapter.js";
 import { createSqliteReviewStateStore } from "../adapters/state/sqliteReviewStateStore.js";
@@ -84,15 +89,7 @@ export function createRuntimeWebhookDispatcher(
     workspaceRoot: config.server.workspaceRoot,
     commandRunner
   });
-  const egressGuard = createModelEgressGuard({
-    allowlist: config.modelEgressAllowlist,
-    enforce:
-      options.modelEgressEnforcer ??
-      createCommandWrapperModelEgressEnforcer({
-        wrapperCommand: config.modelEgressWrapper.command,
-        wrapperArgs: config.modelEgressWrapper.args
-      })
-  });
+  const egressGuard = createRuntimeModelEgressGuard(config, options.modelEgressEnforcer);
   const orchestrator = createClaudeCodeOrchestratorAdapter({
     command: config.orchestrator.command,
     commandRunner,
@@ -128,6 +125,29 @@ export function createRuntimeWebhookDispatcher(
       }
     }
   );
+}
+
+function createRuntimeModelEgressGuard(
+  config: Config,
+  overrideEnforcer: ModelEgressEnforcer | undefined
+): ModelEgressGuard {
+  if (config.modelEgress.mode === "command-wrapper") {
+    return createModelEgressGuard({
+      allowlist: config.modelEgress.allowlist,
+      enforce:
+        overrideEnforcer ??
+        createCommandWrapperModelEgressEnforcer({
+          wrapperCommand: config.modelEgress.wrapper.command,
+          wrapperArgs: config.modelEgress.wrapper.args
+        })
+    });
+  }
+
+  return createModelEgressGuard({
+    allowlist: [],
+    requireAllowlist: false,
+    enforce: overrideEnforcer ?? createTrustedLocalCliModelEgressEnforcer()
+  });
 }
 
 export function summarizeConfigFailure(result: Extract<ConfigLoadResult, { readonly ok: false }>): ConfigFailureSummary {

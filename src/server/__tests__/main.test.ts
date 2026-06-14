@@ -138,14 +138,13 @@ describe("review server runtime main", () => {
 
     assert.equal(result.useCase, "pull-request-review");
     assert.equal(result.result.status, "published");
-    assert.deepEqual(commands.map((command) => command.executable), ["git", "git", "git", "egress-wrapper"]);
+    assert.deepEqual(commands.map((command) => command.executable), ["git", "git", "git", "claude"]);
     const agentCommand = commands[3];
-    assert.deepEqual(agentCommand?.args.slice(0, 4), ["--strict", "--", "claude", "--print"]);
+    assert.deepEqual(agentCommand?.args.slice(0, 1), ["--print"]);
     assert.deepEqual(agentCommand?.env, {
       PATH: "/usr/bin",
       HOME: "/tmp/reviewer",
-      MODEL_EGRESS_ALLOWLIST: "api.anthropic.com,api.openai.com",
-      MODEL_EGRESS_POLICY_MODE: "command-wrapper"
+      MODEL_EGRESS_POLICY_MODE: "trusted-local-cli"
     });
 
     const reviewPost = fetchCalls.find((call) => new URL(call.url).pathname.endsWith("/pulls/5/reviews"));
@@ -202,11 +201,7 @@ function baseConfig(overrides: Partial<Config> = {}): Config {
       command: "claude",
       authMode: "local-oauth"
     },
-    modelEgressAllowlist: ["api.anthropic.com", "api.openai.com"],
-    modelEgressWrapper: {
-      command: "egress-wrapper",
-      args: ["--strict"]
-    },
+    modelEgress: { mode: "trusted-local-cli" },
     repoAllowlist: [],
     policy: {
       labels: {
@@ -258,7 +253,7 @@ function createRuntimeCommandRunner(commands: CommandInvocation[]): CommandRunne
     async run(command) {
       commands.push(command);
 
-      if (command.executable === "egress-wrapper") {
+      if (command.executable === "claude") {
         return {
           exitCode: 0,
           stdout: [
