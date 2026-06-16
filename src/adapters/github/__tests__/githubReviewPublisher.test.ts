@@ -1,7 +1,8 @@
 import assert from "node:assert/strict";
-import { describe, it } from "node:test";
+import { afterEach, beforeEach, describe, it } from "node:test";
 import type { ReviewPublication } from "../../../app/runEnsembleReview.js";
 import type { FollowUpResponsePublication } from "../../../app/respondToReviewerMention.js";
+import { resetLogSink, setLogSink } from "../../../shared/log.js";
 import { createGitHubReviewPublisher, type GitHubReviewClient } from "../githubReviewPublisher.js";
 
 function reviewPublication(): ReviewPublication {
@@ -75,6 +76,14 @@ function followUpPublication(): FollowUpResponsePublication {
 }
 
 describe("createGitHubReviewPublisher", () => {
+  beforeEach(() => {
+    setLogSink(() => undefined);
+  });
+
+  afterEach(() => {
+    resetLogSink();
+  });
+
   it("publishes review findings through a server-side installation token without approving", async () => {
     const calls: unknown[] = [];
     const client: GitHubReviewClient = {
@@ -122,6 +131,98 @@ describe("createGitHubReviewPublisher", () => {
       }
     ]);
     assert.deepEqual((calls[1] as { labels: readonly string[] }).labels, ["security-sensitive"]);
+  });
+
+  it("falls back to a body-only review when GitHub rejects the inline comments", async () => {
+    const reviews: Array<{ body: string; comments: readonly { path: string; line: number }[] }> = [];
+    let attempt = 0;
+    const publisher = createGitHubReviewPublisher({
+      tokenProvider: { async getInstallationToken() { return "installation-token"; } },
+      client: {
+        async createPullRequestReview(input) {
+          attempt += 1;
+          reviews.push({ body: input.body, comments: input.comments });
+          if (attempt === 1) {
+            throw new Error(
+              "GitHub API request failed: POST /repos/kei781/sql-agent/pulls/42/reviews returned 422: line must be part of the diff"
+            );
+          }
+        },
+        async createIssueComment() {
+          // not used here
+        },
+        async addLabels() {
+          // not used here
+        }
+      }
+    });
+
+    await publisher.publishReview(reviewPublication());
+
+    assert.equal(reviews.length, 2);
+    assert.equal(reviews[0]?.comments.length, 1);
+    assert.equal(reviews[1]?.comments.length, 0);
+    // Findings are folded into the body-only fallback so they are not lost.
+    assert.match(reviews[1]?.body ?? "", /## Findings/u);
+    assert.match(reviews[1]?.body ?? "", /LIMIT can be bypassed/u);
+    assert.match(reviews[1]?.body ?? "", /src\/query\.ts:12/u);
+  });
+
+  it("places inline comments only on lines that are part of the diff", async () => {
+    const reviews: Array<{ body: string; comments: readonly { path: string; line: number }[] }> = [];
+    const publisher = createGitHubReviewPublisher({
+      tokenProvider: { async getInstallationToken() { return "installation-token"; } },
+      client: {
+        async createPullRequestReview(input) {
+          reviews.push({ body: input.body, comments: input.comments });
+        },
+        async createIssueComment() {},
+        async addLabels() {},
+        async listPullRequestChangedFiles() {
+          return [
+            {
+              filePath: "src/query.ts",
+              patch: ["@@ -10,3 +10,4 @@", " ctx10", " ctx11", "+added12", " ctx13"].join("\n")
+            }
+          ];
+        }
+      }
+    });
+
+    await publisher.publishReview(reviewPublication());
+
+    assert.equal(reviews.length, 1);
+    assert.deepEqual(reviews[0]?.comments.map((comment) => ({ path: comment.path, line: comment.line })), [
+      { path: "src/query.ts", line: 12 }
+    ]);
+    // All findings placed inline → no body findings section.
+    assert.doesNotMatch(reviews[0]?.body ?? "", /## Findings/u);
+  });
+
+  it("moves findings whose evidence is outside the diff into the review body", async () => {
+    const reviews: Array<{ body: string; comments: readonly { path: string; line: number }[] }> = [];
+    const publisher = createGitHubReviewPublisher({
+      tokenProvider: { async getInstallationToken() { return "installation-token"; } },
+      client: {
+        async createPullRequestReview(input) {
+          reviews.push({ body: input.body, comments: input.comments });
+        },
+        async createIssueComment() {},
+        async addLabels() {},
+        async listPullRequestChangedFiles() {
+          // The diff only touches lines 1-3, but the finding cites line 12.
+          return [{ filePath: "src/query.ts", patch: ["@@ -1,2 +1,3 @@", " a", "+b", " c"].join("\n") }];
+        }
+      }
+    });
+
+    await publisher.publishReview(reviewPublication());
+
+    assert.equal(reviews.length, 1);
+    assert.equal(reviews[0]?.comments.length, 0);
+    assert.match(reviews[0]?.body ?? "", /## Findings/u);
+    assert.match(reviews[0]?.body ?? "", /LIMIT can be bypassed/u);
+    assert.match(reviews[0]?.body ?? "", /src\/query\.ts:12/u);
   });
 
   it("publishes skips, failures, and follow-up responses as issue comments", async () => {

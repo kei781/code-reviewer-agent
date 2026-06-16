@@ -191,6 +191,105 @@ describe("createGitHubRestClient", () => {
     ]);
   });
 
+  it("reads changed files with their diff patches across pages", async () => {
+    const client = createGitHubRestClient({
+      baseUrl: "https://api.github.test",
+      fetch: async (url) => {
+        if (String(url).endsWith("page=1")) {
+          return new Response(
+            JSON.stringify([{ filename: "src/query.ts", patch: "@@ -1,1 +1,2 @@\n a\n+b" }, { filename: "assets/logo.png" }]),
+            {
+              status: 200,
+              headers: {
+                "content-type": "application/json",
+                link: '<https://api.github.test/repos/kei781/sql-agent/pulls/42/files?per_page=100&page=2>; rel="next"'
+              }
+            }
+          );
+        }
+
+        return createJsonResponse([{ filename: "README.md", patch: "@@ -0,0 +1 @@\n+docs" }]);
+      }
+    });
+
+    const listChangedFiles = client.listPullRequestChangedFiles;
+    assert.ok(listChangedFiles);
+    assert.deepEqual(
+      await listChangedFiles({
+        token: "installation-token",
+        repositoryFullName: "kei781/sql-agent",
+        pullRequestNumber: 42
+      }),
+      [
+        { filePath: "src/query.ts", patch: "@@ -1,1 +1,2 @@\n a\n+b" },
+        { filePath: "assets/logo.png" },
+        { filePath: "README.md", patch: "@@ -0,0 +1 @@\n+docs" }
+      ]
+    );
+  });
+
+  it("reads full pull request details with installation tokens", async () => {
+    const client = createGitHubRestClient({
+      baseUrl: "https://api.github.test",
+      fetch: async () =>
+        createJsonResponse({
+          state: "open",
+          draft: false,
+          head: {
+            ref: "feature/sql-guard",
+            sha: "abc123",
+            repo: { full_name: "kei781/sql-agent", fork: false }
+          },
+          base: {
+            ref: "main",
+            repo: { full_name: "kei781/sql-agent", clone_url: "https://github.com/kei781/sql-agent.git" }
+          }
+        })
+    });
+
+    assert.deepEqual(
+      await client.getPullRequestDetails({
+        token: "installation-token",
+        repositoryFullName: "kei781/sql-agent",
+        pullRequestNumber: 42
+      }),
+      {
+        repositoryUrl: "https://github.com/kei781/sql-agent.git",
+        baseBranch: "main",
+        headBranch: "feature/sql-guard",
+        headSha: "abc123",
+        isDraft: false,
+        isClosed: false,
+        isFork: false
+      }
+    );
+  });
+
+  it("flags drafts and cross-repo heads as draft/fork in pull request details", async () => {
+    const client = createGitHubRestClient({
+      fetch: async () =>
+        createJsonResponse({
+          state: "closed",
+          draft: true,
+          head: { ref: "feature", sha: "deadbeef", repo: { full_name: "someone/sql-agent", fork: false } },
+          base: {
+            ref: "main",
+            repo: { full_name: "kei781/sql-agent", clone_url: "https://github.com/kei781/sql-agent.git" }
+          }
+        })
+    });
+
+    const details = await client.getPullRequestDetails({
+      token: "installation-token",
+      repositoryFullName: "kei781/sql-agent",
+      pullRequestNumber: 7
+    });
+
+    assert.equal(details.isDraft, true);
+    assert.equal(details.isClosed, true);
+    assert.equal(details.isFork, true);
+  });
+
   it("fails closed for malformed repository names in read-only pull request calls", async () => {
     const client = createGitHubRestClient({
       fetch: async () => createJsonResponse({ ok: true })
@@ -233,6 +332,9 @@ describe("createGitHubRestClient", () => {
       (error) => {
         assert.ok(error instanceof Error);
         assert.match(error.message, /GitHub API request failed/u);
+        // The GitHub response body is surfaced for diagnosis (e.g. 422 validation details)...
+        assert.match(error.message, /token expired/u);
+        // ...but the request's auth token never leaks into the error.
         assert.doesNotMatch(error.message, /secret-token/u);
         return true;
       }

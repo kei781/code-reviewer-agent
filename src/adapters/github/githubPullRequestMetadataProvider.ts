@@ -1,5 +1,5 @@
 import type { GitHubInstallationTokenProvider } from "./githubAppInstallationToken.js";
-import type { GitHubPullRequestReadClient } from "./githubRestClient.js";
+import type { GitHubPullRequestDetails, GitHubPullRequestReadClient } from "./githubRestClient.js";
 import type { GitHubPullRequestMetadata } from "./webhookEventMapper.js";
 
 export interface PullRequestMetadataRequest {
@@ -10,6 +10,7 @@ export interface PullRequestMetadataRequest {
 export interface PullRequestMetadataProvider {
   listChangedPaths(input: PullRequestMetadataRequest): Promise<readonly string[]>;
   getPullRequestMetadata(input: PullRequestMetadataRequest): Promise<GitHubPullRequestMetadata>;
+  getPullRequestDetails(input: PullRequestMetadataRequest): Promise<GitHubPullRequestDetails>;
 }
 
 export interface GitHubPullRequestMetadataProviderOptions {
@@ -34,6 +35,15 @@ export function createGitHubPullRequestMetadataProvider(
       const token = await options.tokenProvider.getInstallationToken(input.repositoryFullName);
 
       return options.client.getPullRequestMetadata({
+        token,
+        repositoryFullName: input.repositoryFullName,
+        pullRequestNumber: input.pullRequestNumber
+      });
+    },
+    async getPullRequestDetails(input) {
+      const token = await options.tokenProvider.getInstallationToken(input.repositoryFullName);
+
+      return options.client.getPullRequestDetails({
         token,
         repositoryFullName: input.repositoryFullName,
         pullRequestNumber: input.pullRequestNumber

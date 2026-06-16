@@ -1,5 +1,6 @@
 import type { GitHubAppInstallationTokenClient } from "./githubAppInstallationToken.js";
 import type { GitHubReviewClient } from "./githubReviewPublisher.js";
+import type { PullRequestChangedFile } from "./pullRequestDiff.js";
 import type { GitHubPullRequestMetadata } from "./webhookEventMapper.js";
 
 export type GitHubFetch = (url: string, init: RequestInit) => Promise<Response>;
@@ -16,9 +17,20 @@ export interface GitHubPullRequestReadInput {
   readonly pullRequestNumber: number;
 }
 
+export interface GitHubPullRequestDetails {
+  readonly repositoryUrl: string;
+  readonly baseBranch: string;
+  readonly headBranch: string;
+  readonly headSha: string;
+  readonly isDraft: boolean;
+  readonly isClosed: boolean;
+  readonly isFork: boolean;
+}
+
 export interface GitHubPullRequestReadClient {
   listPullRequestChangedPaths(input: GitHubPullRequestReadInput): Promise<readonly string[]>;
   getPullRequestMetadata(input: GitHubPullRequestReadInput): Promise<GitHubPullRequestMetadata>;
+  getPullRequestDetails(input: GitHubPullRequestReadInput): Promise<GitHubPullRequestDetails>;
 }
 
 export type GitHubRestClient = GitHubAppInstallationTokenClient & GitHubReviewClient & GitHubPullRequestReadClient;
@@ -128,6 +140,28 @@ export function createGitHubRestClient(options: GitHubRestClientOptions = {}): G
 
       return paths;
     },
+    async listPullRequestChangedFiles(input) {
+      assertPositivePullRequestNumber(input.pullRequestNumber);
+      const files: PullRequestChangedFile[] = [];
+      let page = 1;
+      let hasNextPage = true;
+
+      while (hasNextPage) {
+        const response = await requestJsonWithHeaders(fetchImpl, {
+          baseUrl,
+          userAgent,
+          route: `/repos/${encodeRepositoryFullName(input.repositoryFullName)}/pulls/${input.pullRequestNumber}/files?per_page=100&page=${page}`,
+          method: "GET",
+          token: input.token
+        });
+
+        files.push(...readPullRequestChangedFiles(response.json));
+        hasNextPage = hasNextLink(response.headers);
+        page += 1;
+      }
+
+      return files;
+    },
     async getPullRequestMetadata(input) {
       assertPositivePullRequestNumber(input.pullRequestNumber);
       const json = await requestJson(fetchImpl, {
@@ -139,7 +173,57 @@ export function createGitHubRestClient(options: GitHubRestClientOptions = {}): G
       });
 
       return readPullRequestMetadata(json);
+    },
+    async getPullRequestDetails(input) {
+      assertPositivePullRequestNumber(input.pullRequestNumber);
+      const json = await requestJson(fetchImpl, {
+        baseUrl,
+        userAgent,
+        route: `/repos/${encodeRepositoryFullName(input.repositoryFullName)}/pulls/${input.pullRequestNumber}`,
+        method: "GET",
+        token: input.token
+      });
+
+      return readPullRequestDetails(json);
     }
+  };
+}
+
+function readPullRequestDetails(value: unknown): GitHubPullRequestDetails {
+  const state = readStringField(value, "state");
+  const draft = readBooleanField(value, "draft");
+  const head = readRecordField(value, "head");
+  const base = readRecordField(value, "base");
+  const headSha = readStringField(head, "sha");
+  const headBranch = readStringField(head, "ref");
+  const baseBranch = readStringField(base, "ref");
+  const baseRepo = readRecordField(base, "repo");
+  const headRepo = readRecordField(head, "repo");
+  const repositoryUrl = readStringField(baseRepo, "clone_url");
+  const baseRepositoryFullName = readStringField(baseRepo, "full_name");
+  const headRepositoryFullName = readStringField(headRepo, "full_name");
+  const headRepositoryFork = readBooleanField(headRepo, "fork");
+
+  if (
+    state === undefined ||
+    headSha === undefined ||
+    headBranch === undefined ||
+    baseBranch === undefined ||
+    repositoryUrl === undefined ||
+    baseRepositoryFullName === undefined ||
+    headRepositoryFullName === undefined
+  ) {
+    throw new Error("GitHub pull request details response was missing required fields");
+  }
+
+  return {
+    repositoryUrl,
+    baseBranch,
+    headBranch,
+    headSha,
+    isDraft: draft === true,
+    isClosed: state === "closed",
+    isFork: headRepositoryFork === true || headRepositoryFullName !== baseRepositoryFullName
   };
 }
 
@@ -181,7 +265,12 @@ async function requestJsonWithHeaders(fetchImpl: GitHubFetch, input: GitHubReque
   const response = await fetchImpl(`${input.baseUrl}${input.route}`, init);
 
   if (!response.ok) {
-    throw new Error(`GitHub API request failed: ${input.method} ${input.route} returned ${response.status}`);
+    const detail = await readErrorDetail(response);
+    throw new Error(
+      `GitHub API request failed: ${input.method} ${input.route} returned ${response.status}${
+        detail === "" ? "" : `: ${detail}`
+      }`
+    );
   }
 
   if (response.status === 204) {
@@ -192,6 +281,16 @@ async function requestJsonWithHeaders(fetchImpl: GitHubFetch, input: GitHubReque
     json: await response.json(),
     headers: response.headers
   };
+}
+
+async function readErrorDetail(response: Response): Promise<string> {
+  // Surface GitHub's response body (e.g. 422 validation details) in the thrown error. GitHub
+  // error bodies describe the problem and do not echo the auth token, so this is safe to log.
+  try {
+    return (await response.text()).trim().slice(0, 600);
+  } catch {
+    return "";
+  }
 }
 
 function encodeRepositoryFullName(repositoryFullName: string): string {
@@ -227,6 +326,24 @@ function readPullRequestFileNames(value: unknown): readonly string[] {
     }
 
     return filename;
+  });
+}
+
+function readPullRequestChangedFiles(value: unknown): readonly PullRequestChangedFile[] {
+  if (!Array.isArray(value)) {
+    throw new Error("GitHub pull request files response must be an array");
+  }
+
+  return value.map((file) => {
+    const filePath = readStringField(file, "filename");
+
+    if (filePath === undefined) {
+      throw new Error("GitHub pull request files response included a file without filename");
+    }
+
+    const patch = readStringField(file, "patch");
+
+    return patch === undefined ? { filePath } : { filePath, patch };
   });
 }
 

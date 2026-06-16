@@ -11,7 +11,9 @@ import type {
   FollowUpSkipPublication
 } from "../../app/respondToReviewerMention.js";
 import type { CodebaseEvidence, CrossValidatedFinding } from "../../domain/review/crossValidation.js";
+import { log } from "../../shared/log.js";
 import type { GitHubInstallationTokenProvider } from "./githubAppInstallationToken.js";
+import { computeCommentableLines, type PullRequestChangedFile } from "./pullRequestDiff.js";
 
 export interface GitHubReviewComment {
   readonly path: string;
@@ -42,10 +44,19 @@ export interface GitHubAddLabelsInput {
   readonly labels: readonly string[];
 }
 
+export interface GitHubListChangedFilesInput {
+  readonly token: string;
+  readonly repositoryFullName: string;
+  readonly pullRequestNumber: number;
+}
+
 export interface GitHubReviewClient {
   createPullRequestReview(input: GitHubCreatePullRequestReviewInput): Promise<void>;
   createIssueComment(input: GitHubCreateIssueCommentInput): Promise<void>;
   addLabels?(input: GitHubAddLabelsInput): Promise<void>;
+  // Optional: lets the publisher place inline comments only on lines that are part of the diff.
+  // When absent, every finding is attempted inline (with a body-only fallback on rejection).
+  listPullRequestChangedFiles?(input: GitHubListChangedFilesInput): Promise<readonly PullRequestChangedFile[]>;
 }
 
 export interface GitHubReviewPublisherOptions {
@@ -61,15 +72,38 @@ export function createGitHubReviewPublisher(
 ): ReviewPublisherPort & FollowUpPublisherPort {
   async function publishReview(publication: ReviewPublication): Promise<void> {
     const token = await options.tokenProvider.getInstallationToken(publication.context.repositoryFullName);
-
-    await options.client.createPullRequestReview({
+    const reviewBase = {
       token,
       repositoryFullName: publication.context.repositoryFullName,
       pullRequestNumber: publication.context.pullRequestNumber,
-      event: "COMMENT",
-      body: renderReviewBody(publication),
-      comments: publication.findings.flatMap(renderFindingComments)
-    });
+      event: "COMMENT" as const
+    };
+    const { inlineComments, bodyFindings } = await partitionFindingsForReview(options.client, publication, token);
+    const body =
+      bodyFindings.length === 0 ? renderReviewBody(publication) : renderReviewBodyWithFindings(publication, bodyFindings);
+
+    try {
+      await options.client.createPullRequestReview({ ...reviewBase, body, comments: inlineComments });
+    } catch (error) {
+      // GitHub only accepts inline review comments on lines that are part of the PR diff. If an
+      // inline comment is still rejected (e.g. the diff shifted, or no diff info was available),
+      // fall back to a body-only review that folds every finding into the summary so the review
+      // still posts instead of failing the whole run.
+      if (inlineComments.length === 0) {
+        throw error;
+      }
+
+      log("inline review rejected by GitHub; retrying as a body-only review", {
+        level: "warn",
+        metadata: { message: error instanceof Error ? error.message : String(error) }
+      });
+
+      await options.client.createPullRequestReview({
+        ...reviewBase,
+        body: renderReviewBodyWithFindings(publication, publication.findings),
+        comments: []
+      });
+    }
 
     if (publication.summary.recommendedLabels.length > 0 && options.client.addLabels !== undefined) {
       await options.client.addLabels({
@@ -144,6 +178,108 @@ function renderReviewBody(publication: ReviewPublication): string {
   ];
 
   return lines.join("\n");
+}
+
+async function partitionFindingsForReview(
+  client: GitHubReviewClient,
+  publication: ReviewPublication,
+  token: string
+): Promise<{ readonly inlineComments: readonly GitHubReviewComment[]; readonly bodyFindings: readonly CrossValidatedFinding[] }> {
+  // Without diff information, keep the prior behavior: attempt every finding inline and rely on
+  // the body-only fallback if GitHub rejects it.
+  if (client.listPullRequestChangedFiles === undefined) {
+    return { inlineComments: publication.findings.flatMap(renderFindingComments), bodyFindings: [] };
+  }
+
+  const files = await client.listPullRequestChangedFiles({
+    token,
+    repositoryFullName: publication.context.repositoryFullName,
+    pullRequestNumber: publication.context.pullRequestNumber
+  });
+  const commentableLines = computeCommentableLines(files);
+
+  const inlineComments: GitHubReviewComment[] = [];
+  const bodyFindings: CrossValidatedFinding[] = [];
+
+  for (const finding of publication.findings) {
+    const comments = commentableFindingComments(finding, commentableLines);
+    if (comments.length > 0) {
+      inlineComments.push(...comments);
+    } else {
+      // No evidence lands on a diff line — report it in the body instead of dropping it.
+      bodyFindings.push(finding);
+    }
+  }
+
+  return { inlineComments, bodyFindings };
+}
+
+function commentableFindingComments(
+  finding: CrossValidatedFinding,
+  commentableLines: ReadonlyMap<string, ReadonlySet<number>>
+): readonly GitHubReviewComment[] {
+  const comments: GitHubReviewComment[] = [];
+
+  for (const evidence of finding.evidence) {
+    const line = pickCommentableLine(evidence, commentableLines.get(evidence.filePath));
+    if (line !== undefined) {
+      comments.push({ path: evidence.filePath, line, body: renderFindingBody(finding) });
+    }
+  }
+
+  return comments;
+}
+
+function pickCommentableLine(evidence: CodebaseEvidence, lines: ReadonlySet<number> | undefined): number | undefined {
+  if (lines === undefined) {
+    return undefined;
+  }
+
+  const end = evidence.lineEnd ?? evidence.lineStart;
+  for (let line = evidence.lineStart; line <= end; line += 1) {
+    if (lines.has(line)) {
+      return line;
+    }
+  }
+
+  return undefined;
+}
+
+function renderReviewBodyWithFindings(
+  publication: ReviewPublication,
+  findings: readonly CrossValidatedFinding[]
+): string {
+  if (findings.length === 0) {
+    return renderReviewBody(publication);
+  }
+
+  const sections = [renderReviewBody(publication), "", "## Findings"];
+  for (const finding of findings) {
+    sections.push("", renderFindingSection(finding));
+  }
+
+  return sections.join("\n");
+}
+
+function renderFindingSection(finding: CrossValidatedFinding): string {
+  const locations = finding.evidence.map(formatEvidenceLocation).join(", ");
+
+  return [
+    `### ${finding.title}`,
+    "",
+    `Severity: ${finding.severity}`,
+    `Reviewer: ${finding.reviewerAgentId}`,
+    `Corroborated by: ${finding.corroboratingAgentIds.join(", ")}`,
+    `Locations: ${locations}`,
+    `Fingerprint: \`${finding.fingerprint}\``,
+    "",
+    finding.description
+  ].join("\n");
+}
+
+function formatEvidenceLocation(evidence: CodebaseEvidence): string {
+  const range = evidence.lineEnd === undefined ? `${evidence.lineStart}` : `${evidence.lineStart}-${evidence.lineEnd}`;
+  return `${evidence.filePath}:${range}`;
 }
 
 function renderFindingComments(finding: CrossValidatedFinding): readonly GitHubReviewComment[] {
