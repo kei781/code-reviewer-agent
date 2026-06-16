@@ -395,7 +395,8 @@ function baseConfig(overrides: Partial<Config> = {}): Config {
     },
     orchestrator: {
       command: "claude",
-      authMode: "local-oauth"
+      authMode: "local-oauth",
+      idleTimeoutMs: 300000
     },
     modelEgress: { mode: "trusted-local-cli" },
     repoAllowlist: [],

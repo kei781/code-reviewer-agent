@@ -8,6 +8,7 @@ import {
 import type { PullRequestReviewContext } from '../domain/review/pullRequestReviewContext.js';
 import { renderReviewMarkers, type ReviewPublicationState } from '../domain/review/reviewMarker.js';
 import type { MergeSignal } from '../domain/review/reviewSignal.js';
+import { log } from '../shared/log.js';
 
 export type PullRequestWebhookAction = 'opened' | 'synchronize' | 'reopened' | 'ready_for_review';
 
@@ -252,6 +253,17 @@ export async function runEnsembleReview(
       stage,
       message: errorMessage(error)
     };
+
+    log('ensemble review failed', {
+      level: 'warn',
+      metadata: {
+        repositoryFullName: failure.repositoryFullName,
+        pullRequestNumber: failure.pullRequestNumber,
+        headSha: failure.headSha,
+        stage: failure.stage,
+        message: failure.message
+      }
+    });
 
     await ports.publisher.publishFailure(failure);
     if (claimSucceeded) {

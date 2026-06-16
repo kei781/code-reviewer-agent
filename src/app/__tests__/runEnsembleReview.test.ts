@@ -1,12 +1,22 @@
 import assert from "node:assert/strict";
-import { describe, it } from "node:test";
+import { afterEach, beforeEach, describe, it } from "node:test";
 import {
   runEnsembleReview,
+  resetLogSink,
+  setLogSink,
   type CandidateReviewFinding,
   type PullRequestWebhookEvent,
   type ReviewClaimResult,
   type ReviewServerPorts
 } from "../../index.js";
+
+beforeEach(() => {
+  setLogSink(() => undefined);
+});
+
+afterEach(() => {
+  resetLogSink();
+});
 
 function baseWebhookEvent(overrides: Partial<PullRequestWebhookEvent> = {}): PullRequestWebhookEvent {
   return {

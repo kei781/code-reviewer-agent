@@ -21,7 +21,8 @@ export const optionalConfigKeys = [
   "REVIEW_REPO_ALLOWLIST",
   "MODEL_EGRESS_ALLOWLIST",
   "MODEL_EGRESS_WRAPPER_COMMAND",
-  "MODEL_EGRESS_WRAPPER_ARGS_JSON"
+  "MODEL_EGRESS_WRAPPER_ARGS_JSON",
+  "CLAUDE_CODE_IDLE_TIMEOUT_MS"
 ] as const;
 export type OptionalConfigKey = (typeof optionalConfigKeys)[number];
 
@@ -29,9 +30,15 @@ export type ConfigEnvSource = {
   readonly [key: string]: string | undefined;
 };
 
+// Idle timeout (ms) for the orchestrator/responder CLI: the run is killed only after this
+// long with no output, not on total runtime. A streaming review can run as long as it keeps
+// emitting; 5 minutes of silence is treated as a stall. Operators can tune it.
+const defaultOrchestratorIdleTimeoutMs = 300_000;
+
 export interface OrchestratorCliConfig {
   readonly command: string;
   readonly authMode: string;
+  readonly idleTimeoutMs: number;
 }
 
 export type ModelEgressConfig =
@@ -110,12 +117,19 @@ export function loadConfigFromEnv(env: ConfigEnvSource): ConfigLoadResult {
   const port = readPositiveInteger(env, "REVIEW_SERVER_PORT", invalidValues);
   const repoAllowlist = readOptionalAllowlist(env, "REVIEW_REPO_ALLOWLIST", invalidValues);
   const modelEgress = readModelEgressConfig(env, invalidValues);
+  const orchestratorIdleTimeoutMs = readOptionalPositiveInteger(
+    env,
+    "CLAUDE_CODE_IDLE_TIMEOUT_MS",
+    defaultOrchestratorIdleTimeoutMs,
+    invalidValues
+  );
 
   if (
     invalidValues.length > 0 ||
     port === undefined ||
     repoAllowlist === undefined ||
-    modelEgress === undefined
+    modelEgress === undefined ||
+    orchestratorIdleTimeoutMs === undefined
   ) {
     return { ok: false, missingKeys: [], invalidValues };
   }
@@ -136,7 +150,8 @@ export function loadConfigFromEnv(env: ConfigEnvSource): ConfigLoadResult {
       },
       orchestrator: {
         command: requiredValue(env, "CLAUDE_CODE_COMMAND"),
-        authMode: requiredValue(env, "CLAUDE_CODE_AUTH_MODE")
+        authMode: requiredValue(env, "CLAUDE_CODE_AUTH_MODE"),
+        idleTimeoutMs: orchestratorIdleTimeoutMs
       },
       modelEgress,
       repoAllowlist,
@@ -294,6 +309,28 @@ function readPositiveInteger(
 
   if (!Number.isSafeInteger(parsed) || parsed <= 0 || parsed.toString() !== rawValue) {
     invalidValues.push({ key, reason: "must be a positive integer" });
+    return undefined;
+  }
+
+  return parsed;
+}
+
+function readOptionalPositiveInteger(
+  env: ConfigEnvSource,
+  key: OptionalConfigKey,
+  fallback: number,
+  invalidValues: InvalidConfigValue[]
+): number | undefined {
+  const rawValue = readEnvValue(env, key);
+
+  if (rawValue === undefined) {
+    return fallback;
+  }
+
+  const parsed = Number.parseInt(rawValue, 10);
+
+  if (!Number.isSafeInteger(parsed) || parsed <= 0 || parsed.toString() !== rawValue) {
+    invalidValues.push({ key, reason: "must be a positive integer (milliseconds)" });
     return undefined;
   }
 

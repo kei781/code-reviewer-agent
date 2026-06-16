@@ -5,6 +5,7 @@ import { log } from "../../shared/log.js";
 type CommandSpawnOptions = { readonly cwd?: string; readonly env?: NodeJS.ProcessEnv; readonly windowsHide: true };
 
 export interface SpawnedCommandProcess {
+  readonly stdin: NodeJS.WritableStream | null;
   readonly stdout: NodeJS.ReadableStream;
   readonly stderr: NodeJS.ReadableStream;
   kill(signal: NodeJS.Signals): boolean;
@@ -22,10 +23,18 @@ export interface CommandInvocation {
   readonly executable: string;
   readonly args: readonly string[];
   readonly cwd?: string;
-  readonly timeoutMs?: number;
+  // Idle timeout: the process is killed only after this many milliseconds elapse with
+  // NO stdout/stderr output. Any output rearms the clock, so a command that keeps
+  // streaming progress stays alive regardless of total runtime; only a stalled
+  // (silent) command is terminated.
+  readonly idleTimeoutMs?: number;
   readonly timeoutKillGraceMs?: number;
   readonly env?: Readonly<Record<string, string>>;
   readonly envMode?: "merge" | "replace";
+  // Data to write to the child's stdin. When provided it is written and stdin is closed;
+  // when omitted stdin is still closed immediately so headless CLIs (e.g. Claude Code in
+  // --input-format stream-json mode) receive EOF at once instead of waiting on stdin.
+  readonly stdin?: string;
 }
 
 export interface CommandResult {
@@ -39,13 +48,14 @@ export interface CommandRunner {
 }
 
 export interface NodeCommandRunnerOptions {
-  readonly defaultTimeoutMs?: number;
+  readonly defaultIdleTimeoutMs?: number;
   readonly defaultTimeoutKillGraceMs?: number;
   readonly baseEnv?: ConfigEnvSource;
   readonly spawnProcess?: CommandProcessSpawner;
 }
 
-const defaultCommandTimeoutMs = 120_000;
+// Default idle window (no-output) before a command is considered stalled.
+const defaultCommandIdleTimeoutMs = 120_000;
 const defaultTimeoutKillGraceMs = 5_000;
 
 export function createNodeCommandRunner(options: NodeCommandRunnerOptions = {}): CommandRunner {
@@ -56,7 +66,7 @@ export function createNodeCommandRunner(options: NodeCommandRunnerOptions = {}):
     run(command) {
       return runNodeCommand(
         command,
-        options.defaultTimeoutMs ?? defaultCommandTimeoutMs,
+        options.defaultIdleTimeoutMs ?? defaultCommandIdleTimeoutMs,
         options.defaultTimeoutKillGraceMs ?? defaultTimeoutKillGraceMs,
         baseEnv,
         spawnProcess
@@ -67,7 +77,7 @@ export function createNodeCommandRunner(options: NodeCommandRunnerOptions = {}):
 
 function runNodeCommand(
   command: CommandInvocation,
-  defaultTimeoutMs: number,
+  defaultIdleTimeoutMs: number,
   defaultKillGraceMs: number,
   baseEnv: ConfigEnvSource,
   spawnProcess: CommandProcessSpawner
@@ -83,42 +93,89 @@ function runNodeCommand(
     });
 
     const child = spawnProcess(command.executable, command.args, buildSpawnOptions(command, baseEnv));
-    const timeoutMs = command.timeoutMs ?? defaultTimeoutMs;
+    const idleTimeoutMs = command.idleTimeoutMs ?? defaultIdleTimeoutMs;
     const killGraceMs = command.timeoutKillGraceMs ?? defaultKillGraceMs;
     let stdout = "";
     let stderr = "";
     let timedOut = false;
-    let timeoutKill: ReturnType<typeof setTimeout> | undefined;
+    let idleTimer: ReturnType<typeof setTimeout> | undefined;
+    let killTimer: ReturnType<typeof setTimeout> | undefined;
 
-    const timeout = setTimeout(() => {
+    const clearTimers = (): void => {
+      if (idleTimer !== undefined) {
+        clearTimeout(idleTimer);
+      }
+      if (killTimer !== undefined) {
+        clearTimeout(killTimer);
+      }
+    };
+
+    const onIdleTimeout = (): void => {
       timedOut = true;
       child.kill("SIGTERM");
-      timeoutKill = setTimeout(() => {
+      killTimer = setTimeout(() => {
         child.kill("SIGKILL");
       }, killGraceMs);
-    }, timeoutMs);
+    };
+
+    // Measure the deadline from the last byte of output rather than from spawn: every
+    // stdout/stderr chunk rearms the timer, so a command that keeps producing output is
+    // never killed for running long. Only a command that goes silent for the full idle
+    // window is terminated. Once we have started killing (timedOut), late output must
+    // not revive the process, so the timer is not rearmed.
+    const rearmIdleTimer = (): void => {
+      if (timedOut) {
+        return;
+      }
+      if (idleTimer !== undefined) {
+        clearTimeout(idleTimer);
+      }
+      idleTimer = setTimeout(onIdleTimeout, idleTimeoutMs);
+    };
+
+    rearmIdleTimer();
 
     child.stdout.setEncoding("utf8");
     child.stderr.setEncoding("utf8");
     child.stdout.on("data", (chunk: string) => {
       stdout += chunk;
+      rearmIdleTimer();
     });
     child.stderr.on("data", (chunk: string) => {
       stderr += chunk;
+      rearmIdleTimer();
     });
     child.on("error", (error) => {
-      clearCommandTimers(timeout, timeoutKill);
+      clearTimers();
       reject(error);
     });
     child.on("close", (code) => {
-      clearCommandTimers(timeout, timeoutKill);
+      clearTimers();
       resolve({
         exitCode: timedOut ? 124 : code ?? 1,
         stdout,
-        stderr: timedOut ? `${stderr}\nCommand timed out after ${timeoutMs}ms`.trim() : stderr
+        stderr: timedOut ? `${stderr}\nCommand timed out after ${idleTimeoutMs}ms of inactivity`.trim() : stderr
       });
     });
+
+    writeChildStdin(child, command.stdin);
   });
+}
+
+function writeChildStdin(child: SpawnedCommandProcess, input: string | undefined): void {
+  const stdin = child.stdin;
+  if (stdin === null || stdin === undefined) {
+    return;
+  }
+
+  // Swallow EPIPE: the child may exit and close its stdin before we finish writing.
+  stdin.on("error", () => undefined);
+
+  if (input !== undefined) {
+    stdin.write(input);
+  }
+
+  stdin.end();
 }
 
 function buildSpawnOptions(
@@ -146,16 +203,6 @@ function spawnNodeCommand(
   }
 
   return child as SpawnedCommandProcess;
-}
-
-function clearCommandTimers(
-  timeout: ReturnType<typeof setTimeout>,
-  timeoutKill: ReturnType<typeof setTimeout> | undefined
-): void {
-  clearTimeout(timeout);
-  if (timeoutKill !== undefined) {
-    clearTimeout(timeoutKill);
-  }
 }
 
 function buildCommandEnvironment(
