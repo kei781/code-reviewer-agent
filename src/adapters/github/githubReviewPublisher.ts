@@ -235,14 +235,19 @@ function pickCommentableLine(evidence: CodebaseEvidence, lines: ReadonlySet<numb
     return undefined;
   }
 
+  // Iterate the diff-bounded commentable set, not the evidence range: lineEnd comes from agent
+  // output and could be enormous (a prompt-injected PR could emit 1..1_000_000_000), so walking
+  // [lineStart, lineEnd] risks tying up the publish step. Pick the smallest commentable line
+  // that falls within the evidence range.
   const end = evidence.lineEnd ?? evidence.lineStart;
-  for (let line = evidence.lineStart; line <= end; line += 1) {
-    if (lines.has(line)) {
-      return line;
+  let chosen: number | undefined;
+  for (const line of lines) {
+    if (line >= evidence.lineStart && line <= end && (chosen === undefined || line < chosen)) {
+      chosen = line;
     }
   }
 
-  return undefined;
+  return chosen;
 }
 
 function renderReviewBodyWithFindings(

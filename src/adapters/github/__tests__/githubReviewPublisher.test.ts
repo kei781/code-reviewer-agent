@@ -2,10 +2,13 @@ import assert from "node:assert/strict";
 import { afterEach, beforeEach, describe, it } from "node:test";
 import type { ReviewPublication } from "../../../app/runEnsembleReview.js";
 import type { FollowUpResponsePublication } from "../../../app/respondToReviewerMention.js";
+import type { CodebaseEvidence } from "../../../domain/review/crossValidation.js";
 import { resetLogSink, setLogSink } from "../../../shared/log.js";
 import { createGitHubReviewPublisher, type GitHubReviewClient } from "../githubReviewPublisher.js";
 
-function reviewPublication(): ReviewPublication {
+function reviewPublication(
+  evidence: readonly CodebaseEvidence[] = [{ filePath: "src/query.ts", lineStart: 12, observedInLocalCheckout: true }]
+): ReviewPublication {
   return {
     context: {
       repositoryUrl: "https://github.com/kei781/sql-agent.git",
@@ -24,13 +27,7 @@ function reviewPublication(): ReviewPublication {
         title: "LIMIT can be bypassed",
         description: "The query path accepts model SQL without enforcing the default LIMIT.",
         severity: "blocker",
-        evidence: [
-          {
-            filePath: "src/query.ts",
-            lineStart: 12,
-            observedInLocalCheckout: true
-          }
-        ],
+        evidence,
         validationStatus: "publishable",
         validatedByOrchestrator: true,
         corroboratingAgentIds: ["reviewer-codex"]
@@ -197,6 +194,38 @@ describe("createGitHubReviewPublisher", () => {
     ]);
     // All findings placed inline → no body findings section.
     assert.doesNotMatch(reviews[0]?.body ?? "", /## Findings/u);
+  });
+
+  it("resolves a commentable line from a huge evidence range without scanning the range", async () => {
+    const reviews: Array<{ comments: readonly { path: string; line: number }[] }> = [];
+    const publisher = createGitHubReviewPublisher({
+      tokenProvider: { async getInstallationToken() { return "installation-token"; } },
+      client: {
+        async createPullRequestReview(input) {
+          reviews.push({ comments: input.comments });
+        },
+        async createIssueComment() {},
+        async addLabels() {},
+        async listPullRequestChangedFiles() {
+          return [
+            {
+              filePath: "src/query.ts",
+              patch: ["@@ -10,3 +10,4 @@", " ctx10", " ctx11", "+added12", " ctx13"].join("\n")
+            }
+          ];
+        }
+      }
+    });
+
+    // A prompt-injected agent could emit an enormous lineEnd; the publisher must not walk it.
+    await publisher.publishReview(
+      reviewPublication([{ filePath: "src/query.ts", lineStart: 1, lineEnd: 2_000_000_000, observedInLocalCheckout: true }])
+    );
+
+    // Picks the smallest commentable line that falls in the range (10), without walking to 2e9.
+    assert.deepEqual(reviews[0]?.comments.map((comment) => ({ path: comment.path, line: comment.line })), [
+      { path: "src/query.ts", line: 10 }
+    ]);
   });
 
   it("moves findings whose evidence is outside the diff into the review body", async () => {

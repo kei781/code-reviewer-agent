@@ -253,6 +253,10 @@ function readReviewerAgentId(value: unknown): CandidateReviewFinding["reviewerAg
   throw new Error(`Invalid orchestrator review result: reviewerAgentId is not supported (${describeValue(value)})`);
 }
 
+// Only normalize unambiguous synonyms. Genuinely ambiguous values (e.g. "medium", "warning")
+// are intentionally NOT mapped to "suggestion": silently downgrading them would be fail-open,
+// since the merge gate only blocks on "blocker". They fall through to a thrown error instead,
+// so an off-contract severity fails the review loudly rather than slipping through as PASS.
 const blockerSeverityAliases = new Set(["blocker", "block", "critical", "high", "major", "error"]);
 const suggestionSeverityAliases = new Set([
   "suggestion",
@@ -262,9 +266,7 @@ const suggestionSeverityAliases = new Set([
   "info",
   "informational",
   "note",
-  "warning",
   "low",
-  "medium",
   "minor"
 ]);
 

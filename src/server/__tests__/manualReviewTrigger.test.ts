@@ -9,6 +9,7 @@ import type {
 import type { GitHubPullRequestDetails } from "../../adapters/github/githubRestClient.js";
 import {
   buildPullRequestReviewEvent,
+  isRepositoryAllowed,
   parsePullRequestUrl,
   triggerPullRequestReview
 } from "../manualReviewTrigger.js";
@@ -60,6 +61,20 @@ describe("parsePullRequestUrl", () => {
     ]) {
       assert.throws(() => parsePullRequestUrl(url));
     }
+  });
+});
+
+describe("isRepositoryAllowed", () => {
+  it("allows any repo when the allowlist is empty (repo-agnostic)", () => {
+    assert.equal(isRepositoryAllowed([], "kei781/agent-common-repo"), true);
+  });
+
+  it("allows a repo that is on a non-empty allowlist", () => {
+    assert.equal(isRepositoryAllowed(["kei781/agent-common-repo"], "kei781/agent-common-repo"), true);
+  });
+
+  it("rejects a repo that is not on a non-empty allowlist", () => {
+    assert.equal(isRepositoryAllowed(["kei781/other-repo"], "kei781/agent-common-repo"), false);
   });
 });
 

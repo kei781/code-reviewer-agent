@@ -324,6 +324,38 @@ describe("createClaudeCodeOrchestratorAdapter", () => {
     );
   });
 
+  it("rejects an ambiguous severity instead of silently downgrading it (fail-closed)", async () => {
+    const ambiguousSeverity = {
+      reviewerAgentIds: ["reviewer-claude-code"],
+      candidateFindings: [
+        {
+          id: "f1",
+          fingerprint: "fp1",
+          reviewerAgentId: "reviewer-claude-code",
+          title: "t",
+          description: "d",
+          severity: "medium",
+          evidence: [{ filePath: "src/a.ts", lineStart: 1, observedInLocalCheckout: true }]
+        }
+      ],
+      corroboratingAgentIdsByFindingId: {}
+    };
+    const adapter = createClaudeCodeOrchestratorAdapter({
+      command: "claude",
+      commandRunner: {
+        async run() {
+          return { exitCode: 0, stdout: createJsonOutput(ambiguousSeverity), stderr: "" };
+        }
+      },
+      egressGuard: createGuard([])
+    });
+
+    await assert.rejects(
+      () => adapter.runIndependentReviews(context),
+      /severity is not supported \("medium"\)/u
+    );
+  });
+
   it("rejects stream output with no terminating result event", async () => {
     const adapter = createClaudeCodeOrchestratorAdapter({
       command: "claude",

@@ -49,6 +49,14 @@ export function parsePullRequestUrl(url: string): ParsedPullRequestUrl {
   return { repositoryFullName: `${owner ?? ""}/${repo ?? ""}`, pullRequestNumber };
 }
 
+// Mirror the webhook path's repo scoping: an empty allowlist is repo-agnostic (allow any repo
+// the GitHub App is installed on); a non-empty allowlist permits only the listed repos. The
+// manual trigger must honor this so it cannot fetch/clone/run an agent against an out-of-scope
+// repo with the same GitHub App credentials.
+export function isRepositoryAllowed(allowlist: readonly string[], repositoryFullName: string): boolean {
+  return allowlist.length === 0 || allowlist.includes(repositoryFullName);
+}
+
 export interface BuildReviewEventInput {
   readonly deliveryId: string;
   readonly action: PullRequestWebhookAction;
@@ -168,9 +176,15 @@ export function createManualReviewTrigger(
 
   return {
     async triggerByUrl(url, triggerOptions) {
+      const target = parsePullRequestUrl(url);
+
+      if (!isRepositoryAllowed(config.repoAllowlist, target.repositoryFullName)) {
+        throw new Error(`Repository ${target.repositoryFullName} is not permitted by REVIEW_REPO_ALLOWLIST`);
+      }
+
       return triggerPullRequestReview(
         { metadataProvider, reviewPorts, resetReview: (key) => stateStore.resetReview(key) },
-        parsePullRequestUrl(url),
+        target,
         triggerOptions
       );
     },
@@ -205,6 +219,14 @@ export async function runReviewPrCli(args: readonly string[]): Promise<number> {
     log("review:pr config failed", {
       level: "error",
       metadata: { missingKeys: summary.missingKeys, invalidKeys: summary.invalidKeys }
+    });
+    return 1;
+  }
+
+  if (!isRepositoryAllowed(loaded.config.repoAllowlist, target.repositoryFullName)) {
+    log("review:pr repository not permitted by REVIEW_REPO_ALLOWLIST", {
+      level: "error",
+      metadata: { repositoryFullName: target.repositoryFullName, allowlist: loaded.config.repoAllowlist }
     });
     return 1;
   }
