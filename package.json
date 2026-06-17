@@ -11,6 +11,7 @@
     "typecheck": "node node_modules/typescript/bin/tsc --noEmit",
     "build": "npm run clean && node node_modules/typescript/bin/tsc -p tsconfig.json",
     "start": "node --env-file=.env dist/server/cli.js",
+    "review:pr": "node --env-file=.env dist/server/reviewPrCli.js",
     "serve": "npm run build && npm start",
     "pm2:start": "pm2 start ecosystem.config.cjs",
     "pm2:stop": "pm2 stop code-reviewer-agent",

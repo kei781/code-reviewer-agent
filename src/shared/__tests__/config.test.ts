@@ -85,11 +85,43 @@ describe("shared runtime config", () => {
       });
       assert.deepEqual(result.config.orchestrator, {
         command: "claude",
-        authMode: "local-oauth"
+        authMode: "local-oauth",
+        idleTimeoutMs: 300000
       });
       assert.deepEqual(result.config.modelEgress, { mode: "trusted-local-cli" });
       assert.deepEqual(result.config.policy.trustedReviewers, ["claude[bot]", "claude-code[bot]"]);
       assert.deepEqual(result.config.repoAllowlist, []);
+    }
+  });
+
+  it("defaults the orchestrator idle timeout to 5 minutes and accepts a positive override", () => {
+    const defaulted = loadConfigFromEnv(completeEnv);
+    assert.equal(defaulted.ok, true);
+    if (defaulted.ok) {
+      assert.equal(defaulted.config.orchestrator.idleTimeoutMs, 300000);
+    }
+
+    const overridden = loadConfigFromEnv({ ...completeEnv, CLAUDE_CODE_IDLE_TIMEOUT_MS: "600000" });
+    assert.equal(overridden.ok, true);
+    if (overridden.ok) {
+      assert.equal(overridden.config.orchestrator.idleTimeoutMs, 600000);
+    }
+  });
+
+  it("rejects a non-positive-integer orchestrator idle timeout", () => {
+    for (const value of ["0", "-1", "30s", "30.5"]) {
+      const result = loadConfigFromEnv({ ...completeEnv, CLAUDE_CODE_IDLE_TIMEOUT_MS: value });
+
+      assert.equal(result.ok, false, `expected ${JSON.stringify(value)} to be rejected`);
+      if (!result.ok) {
+        assert.deepEqual(result.missingKeys, []);
+        assert.deepEqual(result.invalidValues, [
+          {
+            key: "CLAUDE_CODE_IDLE_TIMEOUT_MS",
+            reason: "must be a positive integer (milliseconds)"
+          }
+        ]);
+      }
     }
   });
 

@@ -16,6 +16,12 @@ import { getProcessEnvironment, type ConfigEnvSource } from "../../shared/config
 import type { ModelEgressGuard } from "../network/modelEgressGuard.js";
 import type { CommandInvocation, CommandRunner } from "../workspace/commandRunner.js";
 import { buildAgentEnvironment, isSecretEnvironmentKey } from "./agentEnvironment.js";
+import {
+  buildClaudeStreamUserMessage,
+  extractClaudeStreamResultText,
+  parseJsonObjectFromText
+} from "./claudeStreamOutput.js";
+import { log } from "../../shared/log.js";
 
 export {
   orchestratorOutputEndMarker,
@@ -29,10 +35,23 @@ export interface ClaudeCodeOrchestratorAdapterOptions {
   readonly egressGuard: ModelEgressGuard;
   readonly baseEnv?: ConfigEnvSource;
   readonly executionCwd?: string;
-  readonly timeoutMs?: number;
+  readonly idleTimeoutMs?: number;
 }
 
-const defaultClaudeCodeArgs = ["--print"] as const;
+// Drive the agent over the stream-json protocol (matches the proven ax-builder invocation):
+// the harness prompt is delivered on stdin as a stream-json user message, and Claude Code
+// emits incremental JSONL events while it works instead of buffering everything until the
+// end. `--output-format stream-json` requires `--verbose`. The steady event stream keeps the
+// command runner's idle timeout from tripping on a healthy long review and leaves a trail
+// showing how far a stalled run got; the run ends with a single `result` event.
+const defaultClaudeCodeArgs = [
+  "--print",
+  "--input-format",
+  "stream-json",
+  "--output-format",
+  "stream-json",
+  "--verbose"
+] as const;
 
 export function createClaudeCodeOrchestratorAdapter(
   options: ClaudeCodeOrchestratorAdapterOptions
@@ -47,11 +66,12 @@ export function createClaudeCodeOrchestratorAdapter(
       try {
         const result = await options.commandRunner.run(applyEgressCommandWrapper(session, {
           executable: options.command,
-          args: [...commandArgs, buildOrchestratorHarness(context)],
+          args: [...commandArgs],
+          stdin: buildClaudeStreamUserMessage(buildOrchestratorHarness(context)),
           env: buildAgentEnvironment(baseEnv, session.env),
           envMode: "replace",
           ...(options.executionCwd === undefined ? {} : { cwd: options.executionCwd }),
-          ...(options.timeoutMs === undefined ? {} : { timeoutMs: options.timeoutMs })
+          ...(options.idleTimeoutMs === undefined ? {} : { idleTimeoutMs: options.idleTimeoutMs })
         }));
 
         if (result.exitCode !== 0) {
@@ -87,31 +107,37 @@ function applyEgressCommandWrapper(
 }
 
 function parseOrchestratorOutput(stdout: string): OrchestratedReviewResult {
-  const startIndex = stdout.indexOf(orchestratorOutputStartMarker);
+  const output = extractClaudeStreamResultText(stdout, "Invalid orchestrator review result");
+  const startIndex = output.indexOf(orchestratorOutputStartMarker);
   if (startIndex < 0) {
     throw new Error("Invalid orchestrator review result: missing start marker");
   }
 
   const jsonStart = startIndex + orchestratorOutputStartMarker.length;
-  const endIndex = stdout.indexOf(orchestratorOutputEndMarker, jsonStart);
+  const endIndex = output.indexOf(orchestratorOutputEndMarker, jsonStart);
   if (endIndex < 0) {
     throw new Error("Invalid orchestrator review result: missing end marker");
   }
 
-  const json = stdout.slice(jsonStart, endIndex).trim();
+  const json = output.slice(jsonStart, endIndex).trim();
   if (json.length === 0) {
     throw new Error("Invalid orchestrator review result: empty JSON payload");
   }
 
+  let parsed: unknown;
   try {
-    return parseReviewResult(JSON.parse(json));
-  } catch (error) {
-    if (error instanceof Error && error.message.startsWith("Invalid orchestrator review result")) {
-      throw error;
-    }
-
+    parsed = parseJsonObjectFromText(json);
+  } catch {
+    // Surface what the agent actually emitted between the markers so the contract mismatch
+    // (e.g. prose or a malformed object) can be diagnosed without re-running the whole review.
+    log("orchestrator review payload was not parseable JSON", {
+      level: "warn",
+      metadata: { payloadPreview: json.slice(0, 4000) }
+    });
     throw new Error("Invalid orchestrator review result: JSON payload is not parseable");
   }
+
+  return parseReviewResult(parsed);
 }
 
 function parseReviewResult(value: unknown): OrchestratedReviewResult {
@@ -212,19 +238,54 @@ function readStringArray(value: unknown, label: string): readonly string[] {
 }
 
 function readReviewerAgentId(value: unknown): CandidateReviewFinding["reviewerAgentId"] {
-  if (value === "reviewer-claude-code" || value === "reviewer-codex") {
-    return value;
+  // Normalize common variants ("claude", "claude-code", "codex") to the canonical agent ids
+  // so a small wording drift in the model output does not fail the whole review.
+  if (typeof value === "string") {
+    const normalized = value.trim().toLowerCase();
+    if (normalized.includes("codex")) {
+      return "reviewer-codex";
+    }
+    if (normalized.includes("claude")) {
+      return "reviewer-claude-code";
+    }
   }
 
-  throw new Error("Invalid orchestrator review result: reviewerAgentId is not supported");
+  throw new Error(`Invalid orchestrator review result: reviewerAgentId is not supported (${describeValue(value)})`);
 }
 
+// Only normalize unambiguous synonyms. Genuinely ambiguous values (e.g. "medium", "warning")
+// are intentionally NOT mapped to "suggestion": silently downgrading them would be fail-open,
+// since the merge gate only blocks on "blocker". They fall through to a thrown error instead,
+// so an off-contract severity fails the review loudly rather than slipping through as PASS.
+const blockerSeverityAliases = new Set(["blocker", "block", "critical", "high", "major", "error"]);
+const suggestionSeverityAliases = new Set([
+  "suggestion",
+  "suggest",
+  "nit",
+  "nitpick",
+  "info",
+  "informational",
+  "note",
+  "low",
+  "minor"
+]);
+
 function readSeverity(value: unknown): CandidateReviewFinding["severity"] {
-  if (value === "blocker" || value === "suggestion") {
-    return value;
+  if (typeof value === "string") {
+    const normalized = value.trim().toLowerCase();
+    if (blockerSeverityAliases.has(normalized)) {
+      return "blocker";
+    }
+    if (suggestionSeverityAliases.has(normalized)) {
+      return "suggestion";
+    }
   }
 
-  throw new Error("Invalid orchestrator review result: severity is not supported");
+  throw new Error(`Invalid orchestrator review result: severity is not supported (${describeValue(value)})`);
+}
+
+function describeValue(value: unknown): string {
+  return typeof value === "string" ? JSON.stringify(value) : typeof value;
 }
 
 function readPositiveInteger(value: unknown, label: string): number {

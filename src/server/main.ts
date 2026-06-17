@@ -103,13 +103,15 @@ export function createRuntimeWebhookDispatcher(
     command: config.orchestrator.command,
     commandRunner,
     egressGuard,
-    baseEnv
+    baseEnv,
+    idleTimeoutMs: config.orchestrator.idleTimeoutMs
   });
   const responder = createClaudeCodeFollowUpResponderAdapter({
     command: config.orchestrator.command,
     commandRunner,
     egressGuard,
-    baseEnv
+    baseEnv,
+    idleTimeoutMs: config.orchestrator.idleTimeoutMs
   });
   const dispatcher = createWebhookDispatcher({
     metadataProvider,
@@ -136,7 +138,7 @@ export function createRuntimeWebhookDispatcher(
   );
 }
 
-function createRuntimeModelEgressGuard(
+export function createRuntimeModelEgressGuard(
   config: Config,
   overrideEnforcer: ModelEgressEnforcer | undefined
 ): ModelEgressGuard {

@@ -22,6 +22,10 @@ export interface SqliteReviewStateStoreOptions {
 }
 
 export interface SqliteReviewStateStore extends ReviewStateStorePort, FollowUpStateStorePort {
+  // Drop any prior claim, publication, and posted fingerprints for a (repo, PR, head SHA) so
+  // a review can be re-run on the same commit. Used by the manual PR-URL trigger; the webhook
+  // path never resets, preserving its dedup guarantees.
+  resetReview(input: ReviewStateKey): void;
   close(): void;
 }
 
@@ -33,6 +37,9 @@ interface SqliteReviewStateStoreStatements {
   readonly insertReviewPublication: StatementSync;
   readonly insertReviewFingerprint: StatementSync;
   readonly insertReviewFailure: StatementSync;
+  readonly deleteReviewClaim: StatementSync;
+  readonly deleteReviewPublication: StatementSync;
+  readonly deleteReviewFingerprints: StatementSync;
   readonly selectFollowUpDelivery: StatementSync;
   readonly selectFollowUpState: StatementSync;
   readonly insertFollowUpClaim: StatementSync;
@@ -44,7 +51,7 @@ export function createSqliteReviewStateStore(options: SqliteReviewStateStoreOpti
   mkdirSync(path.dirname(options.databasePath), { recursive: true });
 
   const database = new DatabaseSync(options.databasePath);
-  database.exec(schemaSql);
+  database.exec(reviewStateSchemaSql);
 
   const statements: SqliteReviewStateStoreStatements = {
     selectReviewDelivery: database.prepare("SELECT delivery_id FROM review_claims WHERE delivery_id = ?"),
@@ -75,6 +82,15 @@ export function createSqliteReviewStateStore(options: SqliteReviewStateStoreOpti
       `INSERT INTO review_failures (
         delivery_id, repository_full_name, pull_request_number, head_sha, stage, message, created_at
       ) VALUES (?, ?, ?, ?, ?, ?, ?)`
+    ),
+    deleteReviewClaim: database.prepare(
+      "DELETE FROM review_claims WHERE repository_full_name = ? AND pull_request_number = ? AND head_sha = ?"
+    ),
+    deleteReviewPublication: database.prepare(
+      "DELETE FROM review_publications WHERE repository_full_name = ? AND pull_request_number = ? AND head_sha = ?"
+    ),
+    deleteReviewFingerprints: database.prepare(
+      "DELETE FROM review_finding_fingerprints WHERE repository_full_name = ? AND pull_request_number = ? AND head_sha = ?"
     ),
     selectFollowUpDelivery: database.prepare("SELECT delivery_id FROM follow_up_claims WHERE delivery_id = ?"),
     selectFollowUpState: database.prepare(
@@ -158,6 +174,13 @@ export function createSqliteReviewStateStore(options: SqliteReviewStateStoreOpti
     },
     async markReviewFailed(input) {
       markReviewFailed(input, statements);
+    },
+    resetReview(input) {
+      withTransaction(database, () => {
+        statements.deleteReviewClaim.run(input.repositoryFullName, input.pullRequestNumber, input.headSha);
+        statements.deleteReviewPublication.run(input.repositoryFullName, input.pullRequestNumber, input.headSha);
+        statements.deleteReviewFingerprints.run(input.repositoryFullName, input.pullRequestNumber, input.headSha);
+      });
     },
     async claimFollowUp(input) {
       return withTransaction(database, () => claimFollowUp(input, statements));
@@ -303,7 +326,7 @@ function now(): string {
   return new Date().toISOString();
 }
 
-const schemaSql = `
+export const reviewStateSchemaSql = `
 CREATE TABLE IF NOT EXISTS review_claims (
   delivery_id TEXT PRIMARY KEY,
   repository_full_name TEXT NOT NULL,

@@ -37,6 +37,32 @@ describe("createSqliteReviewStateStore", () => {
     });
   });
 
+  it("resetReview clears prior claim, publication, and fingerprints so a head SHA can be re-reviewed", async () => {
+    await withDatabase(async (databasePath) => {
+      const store = createSqliteReviewStateStore({ databasePath });
+      const key = {
+        repositoryFullName: "kei781/sql-agent",
+        pullRequestNumber: 42,
+        headSha: "abc123"
+      };
+
+      await store.claimReview({ ...key, deliveryId: "delivery-1" });
+      await store.markReviewPublished({ ...key, deliveryId: "delivery-1", postedFindingFingerprints: ["fp-1"] });
+
+      // Without a reset the same head SHA is deduplicated away.
+      assert.deepEqual(await store.claimReview({ ...key, deliveryId: "delivery-2" }), {
+        status: "already-reviewed-sha"
+      });
+
+      store.resetReview(key);
+
+      assert.deepEqual(await store.listPostedFindingFingerprints(key), []);
+      assert.deepEqual(await store.claimReview({ ...key, deliveryId: "delivery-3" }), { status: "claimed" });
+
+      store.close();
+    });
+  });
+
   it("persists published finding fingerprints across store instances", async () => {
     await withDatabase(async (databasePath) => {
       const key = {

@@ -41,6 +41,9 @@ describe("createWebhookDispatcher", () => {
         },
         async getPullRequestMetadata() {
           throw new Error("issue_comment metadata should not be fetched for pull_request dispatch");
+        },
+        async getPullRequestDetails() {
+          throw new Error("getPullRequestDetails is not used in webhook dispatch tests");
         }
       },
       reviewPorts: createReviewPorts(reviewRecords),
@@ -85,6 +88,9 @@ describe("createWebhookDispatcher", () => {
         async getPullRequestMetadata(input) {
           metadataRequests.push(input);
           return { headSha: "abc123", isClosed: false, isFork: false };
+        },
+        async getPullRequestDetails() {
+          throw new Error("getPullRequestDetails is not used in webhook dispatch tests");
         }
       },
       reviewPorts: createReviewPorts(createReviewRecords()),
@@ -128,6 +134,9 @@ describe("createWebhookDispatcher", () => {
         async getPullRequestMetadata() {
           metadataReadCount += 1;
           return { headSha: "abc123", isClosed: false, isFork: false };
+        },
+        async getPullRequestDetails() {
+          throw new Error("getPullRequestDetails is not used in webhook dispatch tests");
         }
       },
       reviewPorts: createReviewPorts(createReviewRecords()),
@@ -163,6 +172,9 @@ describe("createWebhookDispatcher", () => {
         },
         async getPullRequestMetadata() {
           throw new Error("metadata should not be fetched");
+        },
+        async getPullRequestDetails() {
+          throw new Error("getPullRequestDetails is not used in webhook dispatch tests");
         }
       },
       reviewPorts: createReviewPorts(reviewRecords),

@@ -31,13 +31,23 @@ const response: FollowUpResponse = {
   mergeSignal: "PASS"
 };
 
-function createJsonOutput(result: unknown): string {
+function createMarkedResponseText(result: unknown): string {
   return [
     "diagnostic output before the result",
     followUpResponseOutputStartMarker,
     JSON.stringify(result),
     followUpResponseOutputEndMarker,
     "diagnostic output after the result"
+  ].join("\n");
+}
+
+function createJsonOutput(result: unknown): string {
+  // Emulates `claude --print --output-format stream-json --verbose`: one JSON event per line,
+  // with the final answer text carried in the terminating result event.
+  return [
+    JSON.stringify({ type: "system", subtype: "init", session_id: "test-session" }),
+    JSON.stringify({ type: "assistant", message: { role: "assistant", content: [{ type: "text", text: "responding" }] } }),
+    JSON.stringify({ type: "result", subtype: "success", is_error: false, result: createMarkedResponseText(result) })
   ].join("\n");
 }
 
@@ -86,7 +96,7 @@ describe("createClaudeCodeFollowUpResponderAdapter", () => {
     const adapter = createClaudeCodeFollowUpResponderAdapter({
       command: "claude",
       commandArgs: ["--print"],
-      timeoutMs: 9_000,
+      idleTimeoutMs: 9_000,
       commandRunner,
       egressGuard: createGuard(calls, { MODEL_EGRESS_POLICY_ID: "policy-1" }),
       executionCwd: "/tmp/review-server-safe-cwd",
@@ -107,7 +117,7 @@ describe("createClaudeCodeFollowUpResponderAdapter", () => {
     const command = commands[0];
     assert.equal(command?.executable, "claude");
     assert.equal(command?.cwd, "/tmp/review-server-safe-cwd");
-    assert.equal(command?.timeoutMs, 9_000);
+    assert.equal(command?.idleTimeoutMs, 9_000);
     assert.equal(command?.envMode, "replace");
     assert.deepEqual(command?.env, {
       PATH: "path-value",
@@ -115,11 +125,13 @@ describe("createClaudeCodeFollowUpResponderAdapter", () => {
       MODEL_EGRESS_POLICY_ID: "policy-1"
     });
     assert.deepEqual(command?.args.slice(0, 1), ["--print"]);
-    assert.match(command?.args[1] ?? "", /Follow-up Responder Harness/u);
-    assert.match(command?.args[1] ?? "", /AI_FOLLOW_UP_RESPONSE_JSON_START/u);
-    assert.match(command?.args[1] ?? "", /Response scope must be analysis-only/u);
-    assert.match(command?.args[1] ?? "", /Do not edit code, approve, merge, resolve threads, or publish GitHub comments/u);
-    assert.doesNotMatch(command?.args[1] ?? "", /fixer|apply patch|merge authorization/iu);
+    // The harness prompt is delivered on stdin as a stream-json user message, not as an arg.
+    assert.match(command?.stdin ?? "", /"type":"user"/u);
+    assert.match(command?.stdin ?? "", /Follow-up Responder Harness/u);
+    assert.match(command?.stdin ?? "", /AI_FOLLOW_UP_RESPONSE_JSON_START/u);
+    assert.match(command?.stdin ?? "", /Response scope must be analysis-only/u);
+    assert.match(command?.stdin ?? "", /Do not edit code, approve, merge, resolve threads, or publish GitHub comments/u);
+    assert.doesNotMatch(command?.stdin ?? "", /fixer|apply patch|merge authorization/iu);
   });
 
   it("runs the follow-up command through the egress wrapper when the guard provides one", async () => {
@@ -144,7 +156,33 @@ describe("createClaudeCodeFollowUpResponderAdapter", () => {
 
     assert.equal(commands[0]?.executable, "egress-wrapper");
     assert.deepEqual(commands[0]?.args.slice(0, 4), ["--strict", "--", "claude", "--print"]);
-    assert.match(commands[0]?.args[4] ?? "", /Follow-up Responder Harness/u);
+    assert.match(commands[0]?.stdin ?? "", /Follow-up Responder Harness/u);
+  });
+
+  it("defaults to streaming stream-json output so the idle timeout sees progress", async () => {
+    const commands: CommandInvocation[] = [];
+    const adapter = createClaudeCodeFollowUpResponderAdapter({
+      command: "claude",
+      commandRunner: {
+        async run(command) {
+          commands.push(command);
+          return { exitCode: 0, stdout: createJsonOutput(response), stderr: "" };
+        }
+      },
+      egressGuard: createGuard([])
+    });
+
+    await adapter.generateFollowUpResponse(request);
+
+    assert.deepEqual(commands[0]?.args, [
+      "--print",
+      "--input-format",
+      "stream-json",
+      "--output-format",
+      "stream-json",
+      "--verbose"
+    ]);
+    assert.match(commands[0]?.stdin ?? "", /Follow-up Responder Harness/u);
   });
 
   it("does not run Claude Code when the egress guard fails closed", async () => {

@@ -14,6 +14,11 @@ import { log } from "../../shared/log.js";
 import type { ModelEgressGuard } from "../network/modelEgressGuard.js";
 import type { CommandInvocation, CommandRunner } from "../workspace/commandRunner.js";
 import { buildAgentEnvironment, isSecretEnvironmentKey } from "./agentEnvironment.js";
+import {
+  buildClaudeStreamUserMessage,
+  extractClaudeStreamResultText,
+  parseJsonObjectFromText
+} from "./claudeStreamOutput.js";
 
 export {
   followUpResponseOutputEndMarker,
@@ -27,10 +32,21 @@ export interface ClaudeCodeFollowUpResponderAdapterOptions {
   readonly egressGuard: ModelEgressGuard;
   readonly baseEnv?: ConfigEnvSource;
   readonly executionCwd?: string;
-  readonly timeoutMs?: number;
+  readonly idleTimeoutMs?: number;
 }
 
-const defaultClaudeCodeArgs = ["--print"] as const;
+// Drive the agent over the stream-json protocol (see claudeStreamOutput): the prompt is
+// delivered on stdin as a stream-json user message and Claude Code emits incremental JSONL
+// events while it works. `--output-format stream-json` requires `--verbose`. The steady
+// event stream keeps the command runner's idle timeout from tripping on a healthy session.
+const defaultClaudeCodeArgs = [
+  "--print",
+  "--input-format",
+  "stream-json",
+  "--output-format",
+  "stream-json",
+  "--verbose"
+] as const;
 
 export function createClaudeCodeFollowUpResponderAdapter(
   options: ClaudeCodeFollowUpResponderAdapterOptions
@@ -47,11 +63,12 @@ export function createClaudeCodeFollowUpResponderAdapter(
       try {
         const result = await options.commandRunner.run(applyEgressCommandWrapper(session, {
           executable: options.command,
-          args: [...commandArgs, buildFollowUpResponderHarness(request)],
+          args: [...commandArgs],
+          stdin: buildClaudeStreamUserMessage(buildFollowUpResponderHarness(request)),
           env: buildAgentEnvironment(baseEnv, session.env),
           envMode: "replace",
           ...(options.executionCwd === undefined ? {} : { cwd: options.executionCwd }),
-          ...(options.timeoutMs === undefined ? {} : { timeoutMs: options.timeoutMs })
+          ...(options.idleTimeoutMs === undefined ? {} : { idleTimeoutMs: options.idleTimeoutMs })
         }));
 
         if (result.exitCode !== 0) {
@@ -116,31 +133,35 @@ async function disposeEgressSession(input: {
 }
 
 function parseFollowUpResponseOutput(stdout: string, request: FollowUpResponseRequest): FollowUpResponse {
-  const startIndex = stdout.indexOf(followUpResponseOutputStartMarker);
+  const output = extractClaudeStreamResultText(stdout, "Invalid follow-up response");
+  const startIndex = output.indexOf(followUpResponseOutputStartMarker);
   if (startIndex < 0) {
     throw new Error("Invalid follow-up response: missing start marker");
   }
 
   const jsonStart = startIndex + followUpResponseOutputStartMarker.length;
-  const endIndex = stdout.indexOf(followUpResponseOutputEndMarker, jsonStart);
+  const endIndex = output.indexOf(followUpResponseOutputEndMarker, jsonStart);
   if (endIndex < 0) {
     throw new Error("Invalid follow-up response: missing end marker");
   }
 
-  const json = stdout.slice(jsonStart, endIndex).trim();
+  const json = output.slice(jsonStart, endIndex).trim();
   if (json.length === 0) {
     throw new Error("Invalid follow-up response: empty JSON payload");
   }
 
+  let parsed: unknown;
   try {
-    return parseFollowUpResponse(JSON.parse(json), request.headSha);
-  } catch (error) {
-    if (error instanceof Error && error.message.startsWith("Invalid follow-up response")) {
-      throw error;
-    }
-
+    parsed = parseJsonObjectFromText(json);
+  } catch {
+    log("follow-up response payload was not parseable JSON", {
+      level: "warn",
+      metadata: { payloadPreview: json.slice(0, 4000) }
+    });
     throw new Error("Invalid follow-up response: JSON payload is not parseable");
   }
+
+  return parseFollowUpResponse(parsed, request.headSha);
 }
 
 function parseFollowUpResponse(value: unknown, expectedHeadSha: string): FollowUpResponse {
